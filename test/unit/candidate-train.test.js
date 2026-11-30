@@ -540,7 +540,13 @@ test('manual preparation does not require enabling scheduled execution', () => {
 
         for (const dryRun of ['', true, false]) {
             const actual = runInNewContext(workflow.jobs.build.if, {
-                needs: {select: {outputs: {selected: '1', 'preparation-available': 'true'}}},
+                needs: {
+                    select: {
+                        result: 'success',
+                        outputs: {selected: '1', 'preparation-available': 'true'},
+                    },
+                },
+                cancelled: () => false,
                 vars,
                 github: {event_name: 'workflow_dispatch'},
                 inputs: {dry_run: dryRun},
@@ -552,7 +558,13 @@ test('manual preparation does not require enabling scheduled execution', () => {
 
         for (const available of ['', 'false']) {
             const actual = runInNewContext(workflow.jobs.build.if, {
-                needs: {select: {outputs: {selected: '1', 'preparation-available': available}}},
+                needs: {
+                    select: {
+                        result: 'success',
+                        outputs: {selected: '1', 'preparation-available': available},
+                    },
+                },
+                cancelled: () => false,
                 vars,
                 github: {event_name: 'workflow_dispatch'},
                 inputs: {dry_run: false},
@@ -562,6 +574,39 @@ test('manual preparation does not require enabling scheduled execution', () => {
             assert.equal(actual, false, 'An open or unknown candidate must block a build');
         }
     }
+});
+
+test('Morning builds a ready group even when the optional Refresh is skipped', () => {
+    const {jobs} = yaml.load(
+        fs.readFileSync(
+            path.join(root, '.github/workflows/dependency-candidate-train.yml'),
+            'utf8',
+        ),
+    );
+    const ready = {result: 'success', outputs: {selected: '1', 'preparation-available': 'true'}};
+    const selected = (refresh) =>
+        runInNewContext(jobs.select.if, {
+            needs: {discover: {result: 'success'}, refresh: {result: refresh}},
+            cancelled: () => false,
+        });
+    const build = (result, isCancelled = false) =>
+        runInNewContext(jobs.build.if, {
+            needs: {select: {...ready, result}},
+            github: {event_name: 'schedule'},
+            vars: {DEPENDENCY_CANDIDATE_TRAIN_ENABLED: 'true'},
+            cancelled: () => isCancelled,
+        });
+
+    // Without an explicit status function GitHub adds success(), which rejects the skipped ancestor.
+    assert.match(jobs.build.if, /!cancelled\(\)/);
+    assert.equal(selected('skipped'), true);
+    assert.equal(build('success'), true);
+    assert.equal(selected('failure'), false);
+
+    for (const result of ['failure', 'skipped', 'cancelled']) {
+        assert.equal(build(result), false);
+    }
+    assert.equal(build('success', true), false);
 });
 
 test('Morning advances only after a reported dependency mismatch and publishes at most one payload', () => {
@@ -580,17 +625,25 @@ test('Morning advances only after a reported dependency mismatch and publishes a
         ['build-second', 'build', '2'],
         ['build-third', 'build-second', '3'],
     ]) {
-        const condition = jobs[name].if.replace(`needs.${previousName}`, 'previous');
-        const needs = {select: {outputs: {attempts}}};
+        const condition = jobs[name].if.replaceAll(`needs.${previousName}`, 'previous');
+        const needs = {select: {result: 'success', outputs: {attempts}}};
+        assert.match(condition, /!cancelled\(\)/);
+        const next = (result, passed, isCancelled = false) =>
+            runInNewContext(condition, {
+                needs,
+                previous: {result, outputs: {passed}},
+                cancelled: () => isCancelled,
+            });
         for (const [passed, expected] of [
             ['', false],
             ['false', true],
             ['true', false],
         ])
-            assert.equal(
-                runInNewContext(condition, {needs, previous: {outputs: {passed}}}),
-                expected,
-            );
+            assert.equal(next('success', passed), expected);
+        for (const result of ['skipped', 'failure', 'cancelled']) {
+            assert.equal(next(result, 'false'), false);
+        }
+        assert.equal(next('success', 'false', true), false);
     }
 
     const publish = jobs.publish.if

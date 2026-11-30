@@ -180,7 +180,9 @@ jobs:
 
   build:
     needs: select
+    # A skipped optional Refresh propagates through Actions' default success() check.
     if: >-
+      !cancelled() && needs.select.result == 'success' &&
       needs.select.outputs.selected != '0' &&
       needs.select.outputs['preparation-available'] == 'true' &&
       ((github.event_name == 'workflow_dispatch' && toJSON(inputs.dry_run) == 'false') ||
@@ -193,7 +195,9 @@ jobs:
 
   build-second:
     needs: [select, build]
-    if: needs.build.outputs.passed == 'false' && needs.select.outputs.attempts > 1
+    if: >-
+      !cancelled() && needs.select.result == 'success' && needs.build.result == 'success' &&
+      needs.build.outputs.passed == 'false' && needs.select.outputs.attempts > 1
     uses: ./.github/workflows/dependency-candidate-build.yml
     with:
       plan-artifact: ${{ needs.select.outputs.plan-artifact }}
@@ -202,7 +206,9 @@ jobs:
 
   build-third:
     needs: [select, build-second]
-    if: needs.build-second.outputs.passed == 'false' && needs.select.outputs.attempts > 2
+    if: >-
+      !cancelled() && needs.select.result == 'success' && needs.build-second.result == 'success' &&
+      needs.build-second.outputs.passed == 'false' && needs.select.outputs.attempts > 2
     uses: ./.github/workflows/dependency-candidate-build.yml
     with:
       plan-artifact: ${{ needs.select.outputs.plan-artifact }}
