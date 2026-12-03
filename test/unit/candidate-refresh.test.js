@@ -293,6 +293,57 @@ test('preflights the complete group and verifies each stale source after the exa
     assert.deepEqual(f.verified, f.writes);
 });
 
+test('confirms a stale mutation response by reading the PR before verifying the new head', async () => {
+    const f = applicationFixture();
+    const seen = [];
+    const pauses = [];
+    const {first} = f;
+
+    const request = async (route, options) => {
+        const response = await f.request(route, options);
+        if (route === '/graphql' && f.writes.length === 1) {
+            response.data.updatePullRequestBranch.pullRequest.headRefOid = first.sha;
+            response.data.updatePullRequestBranch.pullRequest.baseRefOid = first.baseSha;
+        }
+        if (route.endsWith('/alpha/pulls/1') && f.writes.length === 1) {
+            seen.push(response.head.sha);
+            if (seen.length === 2) {
+                response.head.sha = f.refreshed.get(first.repo);
+                response.base.sha = first.refreshTo;
+            }
+        }
+        return response;
+    };
+
+    const sources = await applyRefresh(f.plan, request, f.prepare, undefined, (ms) =>
+        pauses.push(ms),
+    );
+    assert.equal(sources[0].sha, f.refreshed.get(first.repo));
+    assert.equal(sources[0].baseSha, first.refreshTo);
+    assert.deepEqual(seen, [first.sha, first.sha]);
+    assert.deepEqual(pauses, [1000]);
+    assert.deepEqual(f.writes, ['alpha', 'gamma']);
+    assert.deepEqual(f.verified, f.writes);
+});
+
+test('a rebase that never exposes a new head makes no further writes', async () => {
+    const f = applicationFixture();
+    const request = async (route, options) => {
+        const response = await f.request(route, options);
+        if (route === '/graphql') {
+            response.data.updatePullRequestBranch.pullRequest.headRefOid = f.first.sha;
+        }
+        return response;
+    };
+
+    await assert.rejects(
+        applyRefresh(f.plan, request, f.prepare, undefined, async () => {}),
+        /alpha#1: GitHub did not expose a new head/,
+    );
+    assert.deepEqual(f.writes, ['alpha']);
+    assert.deepEqual(f.verified, []);
+});
+
 test('a moved fresh peer, moved baseline, or conflicting patch prevents any write', async () => {
     for (const repo of ['beta', 'delta', 'gamma']) {
         const f = applicationFixture();

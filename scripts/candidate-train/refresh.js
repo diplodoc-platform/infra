@@ -144,7 +144,36 @@ async function readSource(request, source) {
     return pr.node_id;
 }
 
-async function applyRefresh(plan, request, prepare = prepareTree, report = () => {}) {
+async function readRebasedHead(source, id, request, sleep) {
+    const name = `${source.repo}#${source.number}`;
+    const route = `/repos/${OWNER}/${source.repo}/pulls/${source.number}`;
+
+    // The mutation can succeed before GitHub returns the updated PR head.
+    for (const wait of [0, 1000, 2000, 4000, 8000]) {
+        if (wait) await sleep(wait);
+        const pr = await request(route);
+        assert.equal(pr.node_id, id, `${name}: PR identity changed after rebase`);
+        assert.equal(pr.state, 'open', `${name}: PR closed after rebase`);
+        assert.equal(pr.draft, false, `${name}: PR became a draft after rebase`);
+        assert.equal(pr.base.ref, 'master', `${name}: target branch changed after rebase`);
+        assert.match(pr.head.sha, SHA);
+
+        if (pr.head.sha === source.sha) continue;
+        return {headRefOid: pr.head.sha, baseRefOid: pr.base.sha};
+    }
+
+    throw new Error(
+        `${name}: GitHub did not expose a new head after rebase. Start a fresh Refresh to check the current PR head.`,
+    );
+}
+
+async function applyRefresh(
+    plan,
+    request,
+    prepare = prepareTree,
+    report = () => {},
+    sleep = delay,
+) {
     if (!plan.group) return [];
     assert.equal((await request('/user')).login, 'diplodoc-bot');
     const {sources, baseline} = plan.group;
@@ -188,16 +217,20 @@ async function applyRefresh(plan, request, prepare = prepareTree, report = () =>
             const pr = result.data?.updatePullRequestBranch?.pullRequest;
             assert.equal(pr?.number, source.number);
             assert.match(pr.headRefOid, SHA);
-            assert.notEqual(pr.headRefOid, source.sha);
-            report(source, pr.headRefOid, 'Updated by GitHub');
+            const {headRefOid: head, baseRefOid: base} =
+                pr.headRefOid === source.sha
+                    ? await readRebasedHead(source, id, request, sleep)
+                    : pr;
             assert.equal(
-                pr.baseRefOid,
+                base,
                 source.refreshTo,
-                'GitHub rebased onto an unexpected master',
+                `${source.repo}#${source.number}: GitHub rebased onto an unexpected master`,
             );
-            await verify(pr.headRefOid);
-            refreshed.set(source.repo, {...source, sha: pr.headRefOid, baseSha: source.refreshTo});
-            report(source, pr.headRefOid, 'Verified identical update; CI pending');
+
+            report(source, head, 'Updated by GitHub');
+            await verify(head);
+            refreshed.set(source.repo, {...source, sha: head, baseSha: source.refreshTo});
+            report(source, head, 'Verified identical update; CI pending');
         }
         return [...refreshed.values()];
     } finally {
