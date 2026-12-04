@@ -1,7 +1,7 @@
 'use strict';
 
 // Bounded npm stable ranges for frozen peer providers. Unsupported syntax fails
-// closed; prerelease selection requires a separate explicit compatibility check.
+// closed. Prerelease bounds describe ranges; providers must still be stable.
 function parts(value) {
     if (!/^(0|[1-9]\d*)(?:\.(0|[1-9]\d*|[xX*]))?(?:\.(0|[1-9]\d*|[xX*]))?$/.test(value))
         return null;
@@ -14,6 +14,26 @@ function parts(value) {
         ? {precision: numbers.length, value: [numbers[0] || 0, numbers[1] || 0, numbers[2] || 0]}
         : null;
 }
+function comparatorVersion(token) {
+    const match = /^([^-]+)(?:-(.+))?$/.exec(token);
+    if (!match) return null;
+
+    const [, version, prerelease] = match;
+    const core = parts(version);
+    if (!core) return null;
+
+    if (prerelease) {
+        const validIdentifier = /^(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)$/;
+        if (
+            core.precision !== 3 ||
+            !prerelease.split('.').every((part) => validIdentifier.test(part))
+        )
+            return null;
+    }
+
+    return {...core, prerelease: Boolean(prerelease)};
+}
+
 function compare(a, b) {
     return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 }
@@ -40,9 +60,10 @@ function satisfiesStable(version, range) {
             .map((token) => {
                 if (/^[xX*]$/.test(token)) return () => true;
                 const match = /^(\^|~|>=|<=|>|<|=)?(.+)$/.exec(token);
-                const base = match && parts(match[2]);
+                const base = match && comparatorVersion(match[2]);
                 if (!base) return null;
-                const delta = compare(actual.value, base.value);
+                // The release sorts after a prerelease with the same core version.
+                const delta = compare(actual.value, base.value) || Number(base.prerelease);
                 switch (match[1] || '=') {
                     case '=':
                         return () =>
