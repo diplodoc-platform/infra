@@ -336,6 +336,28 @@ test('affected build cycles fail closed', () => {
     assert.throws(() => common.buildOrder(graph, [graph[0]]));
 });
 
+test('package builds use only their modeled inputs and preserve independent dev dependencies', () => {
+    const leaf = node('utils');
+    const transform = node('transform', {'@diplodoc/utils': '^1.0.0'});
+    const client = node('client', {}, {'@diplodoc/transform': '^1.0.0'});
+    const search = node('search-extension', {}, {'@diplodoc/client': '^5.14.9'});
+    const independent = node('translation');
+    const plan = {graph: [leaf, transform, client, search, independent], selected: [leaf, search]};
+    const archives = new Map(
+        [leaf, transform, client, independent].map(({repo, manifest}) => [manifest.name, {repo}]),
+    );
+
+    assert.deepEqual(
+        [...builder.sourceBuildArchives(plan, client, archives).keys()],
+        ['@diplodoc/utils', '@diplodoc/transform'],
+    );
+    const searchArchives = builder.sourceBuildArchives(plan, search, archives);
+    assert.equal(searchArchives.size, 0);
+    const effectiveSearch = builder.withArchives(search.manifest, searchArchives);
+    assert.deepEqual(effectiveSearch.devDependencies, search.manifest.devDependencies);
+    assert.deepEqual(effectiveSearch.overrides, {});
+});
+
 test('archive specs are relocatable and preserve unrelated scripts and nested overrides', () => {
     const manifest = {
         dependencies: {'@diplodoc/utils': '^1.0.0'},

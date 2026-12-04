@@ -16,7 +16,7 @@ const {
     CandidateResolutionMismatch,
 } = require('./common');
 const {assertDependencyDelta, assertSourceBaselines} = require('./dependency-delta');
-const {optInExtension} = require('./model');
+const {buildEdges, optInExtension} = require('./model');
 const {runIntegrationSmoke} = require('./integration-smoke');
 const {modeledRuntimeLock} = require('./build-inputs');
 const {assembleCliLock, verifyFrozenCli} = require('./cli-lock');
@@ -426,6 +426,22 @@ function buildCandidate(plan, output) {
     }
 }
 
+function sourceBuildArchives(plan, node, archives) {
+    const byName = new Map(plan.graph.map((item) => [item.manifest.name, item]));
+    const edges = buildEdges(plan.graph, plan.selected);
+    const inputs = new Set();
+    function visit(name) {
+        if (inputs.has(name)) return;
+        inputs.add(name);
+        edges(byName.get(name)).forEach(visit);
+    }
+    visit(node.manifest.name);
+    inputs.delete(node.manifest.name);
+
+    // Independent builds must retain the versions from their own lockfile.
+    return new Map([...archives].filter(([name]) => inputs.has(name)));
+}
+
 function buildLockedCandidate(plan, output, scratch) {
     const archives = new Map();
     const sourceLocks = new Map();
@@ -445,7 +461,7 @@ function buildLockedCandidate(plan, output, scratch) {
         const installArchives =
             node.repo === 'cli'
                 ? new Map([...archives].filter(([name]) => runtimeNames.has(name)))
-                : archives;
+                : sourceBuildArchives(plan, node, archives);
         let effective = withArchives(
             manifest,
             installArchives,
@@ -639,6 +655,7 @@ module.exports = {
     scopedLocks,
     lockedOverrides,
     withArchives,
+    sourceBuildArchives,
     installed,
     runtimeVersions,
     verifyLockedTree,
