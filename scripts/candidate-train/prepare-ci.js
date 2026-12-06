@@ -1,9 +1,25 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const {createHash} = require('node:crypto');
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
 const {OWNER, SHA} = require('./common');
 
 const WORKFLOW_TREES = require('../reviewed-workflow-trees.json');
+
+const lockWorkflowPath = '.github/workflows/package-lock.yml';
+
+async function hasAppReconciliationCI(repo, sha, request) {
+    const tree = await assertPreparedCI(repo, sha, request);
+    const workflow = tree.find(({path}) => path === lockWorkflowPath);
+    const template = readFileSync(join(__dirname, '../../scaffolding', lockWorkflowPath));
+    const blob = createHash('sha1')
+        .update(`blob ${template.length}\0`)
+        .update(template)
+        .digest('hex');
+    return workflow?.mode === '100644' && workflow.type === 'blob' && workflow.sha === blob;
+}
 
 async function assertPreparedCI(repo, sha, request) {
     assert.ok(
@@ -21,6 +37,7 @@ async function assertPreparedCI(repo, sha, request) {
         WORKFLOW_TREES[repo].includes(workflows?.sha),
         `${repo}: workflow tree differs from the reviewed candidate CI`,
     );
+    return tree.tree;
 }
 
-module.exports = {assertPreparedCI};
+module.exports = {assertPreparedCI, hasAppReconciliationCI};

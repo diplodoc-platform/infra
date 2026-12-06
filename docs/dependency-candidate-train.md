@@ -504,11 +504,14 @@ validated lock entries under `codex/dependency-group-reconcile-*`, using the exi
 and fresh GitHub evidence. It will not duplicate an open competing dependency
 update. A reconciled source replaces its Dependabot seed in Morning's
 inventory after exact-head CI succeeds and canonical revalidation passes.
-When `DEPENDENCY_TRAIN_BOT_APPROVAL_REPOSITORIES` covers a reviewed
-reconciliation repository (Algolia or Translation), Refresh uses the existing
-`diplodoc-app[bot]` installation to open the PR. This lets
-`diplodoc-bot` approve the verified head as a separate reviewer. Existing
-reconciliation PRs from `diplodoc-bot` can still be verified and reviewed manually.
+When `DEPENDENCY_TRAIN_BOT_APPROVAL_REPOSITORIES` covers the repository and
+its reviewed base contains the exact distributed `package-lock.yml` template,
+Refresh uses the existing `diplodoc-app[bot]` installation to open the PR.
+This lets `diplodoc-bot` approve the verified head as a separate reviewer.
+The workflow checks the App identity and same-repository reconciliation branch,
+then validates the committed lockfile with read-only permissions. Until the
+matching template reaches a repository, new reconciliation PRs there use
+`diplodoc-bot` and can be verified and reviewed manually.
 The original PR is left open. Morning still builds the combined changes and
 requires the normal exact-install proof and Internal Check. Merge remains a
 separate, explicit action. A group requiring changes to an unselected
@@ -533,7 +536,7 @@ artifact includes the candidate lockfiles. A dry run works before the target
 repositories have deployed the reviewed candidate workflows.
 
 Live preparation supports the reviewed workflow trees for `algolia-extension`,
-`components`, `liquid`, `openapi-extension` and `transform`. The infra GitHub App
+`components`, `liquid`, `openapi-extension`, `transform` and `translation`. The infra GitHub App
 creates branches in the original repositories, and
 `diplodoc-bot` opens the source PRs. The writer validates the complete plan and
 checks the reviewed workflow directory of each repository before writing.
@@ -544,8 +547,11 @@ Test diff report previews the exact workflow trees produced by distribution for
 already enrolled repositories and proposes additions based on reviewed current
 trees. An unregistered current tree requires its own review. Review the
 workflow changes, then add the proposed trees alongside the previously approved
-ones before merging distribution PRs. Remove the previous trees once rollout
-finishes. Changes outside this directory do not affect this check.
+ones before merging distribution PRs. For App reconciliation, confirm that the
+distribution also copies the exact lockfile workflow template. If a target has
+advanced since the preview, recalculate and review its resulting tree before
+merging its distribution PR. Remove the previous trees once rollout finishes.
+Changes outside this directory do not affect this check.
 
 Candidate CI runs tests and uploads their artifacts with read-only repository
 permissions. Privileged report publication skips candidate branches.

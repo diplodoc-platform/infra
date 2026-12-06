@@ -1,7 +1,11 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const {execFileSync} = require('node:child_process');
 const {apiFixture} = require('../helpers/candidate-api');
-const {assertPreparedCI} = require('../../scripts/candidate-train/prepare-ci');
+const {
+    assertPreparedCI,
+    hasAppReconciliationCI,
+} = require('../../scripts/candidate-train/prepare-ci');
 const {preparedBranch} = require('../../scripts/candidate-train/prepare-policy');
 const {publishPreparation} = require('../../scripts/candidate-train/prepare-publish');
 
@@ -163,6 +167,32 @@ test('repository workflow changes fail before prepared CI can run', async () => 
         /differs from the reviewed/,
     );
     await assert.rejects(assertPreparedCI('alpha', sha('d'), request), /has not been reviewed/);
+});
+
+test('App authorship requires both a reviewed workflow tree and the distributed lockfile check', async () => {
+    const repo = 'components';
+    const base = sha('a');
+    const reviewed = '65c9be8dc55df8786d77c257d9d3a2e93d75a362';
+    const workflow = '.github/workflows/package-lock.yml';
+    const blob = execFileSync('git', ['hash-object', path.join(root, 'scaffolding', workflow)], {
+        cwd: root,
+        encoding: 'utf8',
+    }).trim();
+    const blobEntry = {path: workflow, type: 'blob', mode: '100644', sha: blob};
+    const check = (entries, treeSha = reviewed) =>
+        hasAppReconciliationCI(repo, base, async (route) => {
+            assert.equal(route, `/repos/diplodoc-platform/${repo}/git/trees/${base}?recursive=1`);
+            return {
+                truncated: false,
+                tree: [{path: '.github/workflows', type: 'tree', sha: treeSha}, ...entries],
+            };
+        });
+
+    assert.equal(await check([blobEntry]), true);
+    assert.equal(await check([{...blobEntry, sha: sha('b')}]), false);
+    assert.equal(await check([{...blobEntry, mode: '120000'}]), false);
+    assert.equal(await check([]), false);
+    await assert.rejects(check([blobEntry], sha('c')), /differs from the reviewed/);
 });
 
 test('Algolia requires the reviewed workflow tree for prepared source PRs', async () => {
