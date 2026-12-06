@@ -195,8 +195,8 @@ candidate and group, current baselines and required CI before reviewing exact
 source heads through the existing `diplodoc-bot` credential. Every source
 repository in the group must be covered by the configured scope. Native
 Dependabot sources can use this review path in those repositories.
-Reconciliation PRs are eligible only in the Algolia pilot, where the App
-opens the PR and the bot can review it independently. The workflow respects
+Reconciliation PRs are eligible in the reviewed Algolia and Translation
+repositories, where the App opens the PR and the bot can review it independently. The workflow respects
 requested changes and avoids duplicate approvals. Merge candidates remains a
 separate, human-authorized operation.
 
@@ -504,8 +504,9 @@ validated lock entries under `codex/dependency-group-reconcile-*`, using the exi
 and fresh GitHub evidence. It will not duplicate an open competing dependency
 update. A reconciled source replaces its Dependabot seed in Morning's
 inventory after exact-head CI succeeds and canonical revalidation passes.
-When `DEPENDENCY_TRAIN_BOT_APPROVAL_REPOSITORIES` covers Algolia, Refresh
-uses the existing `diplodoc-app[bot]` installation to open the PR. This lets
+When `DEPENDENCY_TRAIN_BOT_APPROVAL_REPOSITORIES` covers a reviewed
+reconciliation repository (Algolia or Translation), Refresh uses the existing
+`diplodoc-app[bot]` installation to open the PR. This lets
 `diplodoc-bot` approve the verified head as a separate reviewer. Existing
 reconciliation PRs from `diplodoc-bot` can still be verified and reviewed manually.
 The original PR is left open. Morning still builds the combined changes and
