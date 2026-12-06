@@ -68,7 +68,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       inventory: ${{ steps.inventory.outputs.artifact-id }}
-      refresh-available: ${{ steps.refresh-gate.outputs.available }}
+      target: ${{ steps.plan.outputs.target }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -85,19 +85,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/candidate-train/plan.js
-      - name: Check whether Morning may refresh a group
-        id: refresh-gate
-        if: >-
-          steps.plan.outputs.selected == '0' &&
-          github.repository == 'diplodoc-platform/infra' &&
-          github.ref == 'refs/heads/master' &&
-          ((github.event_name == 'schedule' && vars.DEPENDENCY_TRAIN_MORNING_REFRESH_ENABLED == 'true') ||
-           (github.event_name == 'workflow_dispatch' && toJSON(inputs.dry_run) == 'false' &&
-            inputs.selection_mode == 'cohort' && inputs.cohort_prs == '' &&
-            inputs.cohort_dependency == '' && inputs.pr_number == 0 && inputs.wave == 1))
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/candidate-train/open-candidate.js
       - uses: actions/upload-artifact@v4
         id: inventory
         with:
@@ -109,10 +96,16 @@ jobs:
 
   refresh:
     needs: discover
-    if: needs.discover.outputs['refresh-available'] == 'true'
+    if: >-
+      github.repository == 'diplodoc-platform/infra' && github.ref == 'refs/heads/master' &&
+      ((github.event_name == 'schedule' && vars.DEPENDENCY_TRAIN_MORNING_REFRESH_ENABLED == 'true') ||
+       (github.event_name == 'workflow_dispatch' && toJSON(inputs.dry_run) == 'false' &&
+        inputs.selection_mode == 'cohort' && inputs.cohort_prs == '' &&
+        inputs.cohort_dependency == '' && inputs.pr_number == 0 && inputs.wave == 1))
     uses: ./.github/workflows/dependency-refresh.yml
     with:
       from_morning: true
+      morning_target: ${{ needs.discover.outputs.target }}
       repositories: ${{ inputs.repositories || vars.DEPENDENCY_TRAIN_REPOSITORIES }}
       risk_level: ${{ inputs.risk_level || 'auto' }}
       prepare_missing: ${{ vars.DEPENDENCY_TRAIN_PREPARE_MISSING_ENABLED == 'true' }}
@@ -153,6 +146,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEPENDENCY_TRAIN_REFRESH_RECEIPT: ${{ needs.refresh.outputs.receipt }}
+          DEPENDENCY_TRAIN_REFRESH_REQUIRED: ${{ needs.refresh.result == 'success' }}
         run: node scripts/candidate-train/plan.js resume
       - uses: actions/upload-artifact@v4
         id: plan-artifact
@@ -164,17 +158,18 @@ jobs:
           if-no-files-found: error
       # The private ops webhook reads these step outcomes from this exact attempt.
       - name: No eligible dependency group
-        if: steps.plan.outputs.selected == '0' && needs.discover.outputs['refresh-available'] != 'false'
+        if: steps.plan.outputs.selected == '0' && needs.refresh.outputs.blocked != 'true'
         run: echo 'No eligible dependency group'
       - name: Check for an open candidate before preparation
         if: steps.plan.outputs.selected != '0'
         id: open-candidate
         env:
           GH_TOKEN: ${{ github.token }}
+          DEPENDENCY_TRAIN_REFRESH_RECEIPT: ${{ needs.refresh.outputs.receipt }}
         run: node scripts/candidate-train/open-candidate.js
       - name: Preparation blocked by an open CLI candidate
         if: >-
-          needs.discover.outputs['refresh-available'] == 'false' ||
+          needs.refresh.outputs.blocked == 'true' ||
           (steps.plan.outputs.selected != '0' && steps.open-candidate.outputs.available == 'false')
         run: echo 'Preparation blocked by an open CLI candidate. See the run summary.'
 

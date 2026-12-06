@@ -752,7 +752,7 @@ test('Morning exposes separate outcomes for ops without starting a build', () =>
     );
     const open = steps.find((step) => step.id === 'open-candidate');
     const initialBlock = {
-        needs: {discover: {outputs: {'refresh-available': 'false'}}},
+        needs: {refresh: {outputs: {blocked: 'true'}}},
         steps: {plan: {outputs: {selected: '0'}}},
     };
     assert.equal(runInNewContext(empty.if, initialBlock), false);
@@ -765,7 +765,7 @@ test('Morning exposes separate outcomes for ops without starting a build', () =>
         for (const available of ['false', 'true']) {
             const state = {
                 steps: {plan: {outputs: {selected}}, open: {outputs: {available}}},
-                needs: {discover: {outputs: {}}},
+                needs: {refresh: {outputs: {}}},
             };
             assert.equal(runInNewContext(empty.if, state), selected === '0');
             assert.equal(runInNewContext(open.if, state), selected !== '0');
@@ -777,11 +777,11 @@ test('Morning exposes separate outcomes for ops without starting a build', () =>
     }
 });
 
-test('Morning only offers inline Refresh for an empty automatic apply run on master', () => {
+test('Morning prepares one automatic apply group only on master', () => {
     const load = (name) =>
         yaml.load(fs.readFileSync(path.join(root, `.github/workflows/${name}.yml`), 'utf8'));
     const {jobs} = load('dependency-candidate-train');
-    const gate = jobs.discover.steps.find((step) => step.id === 'refresh-gate');
+    const gate = jobs.refresh;
     const github = {
         event_name: 'workflow_dispatch',
         repository: 'diplodoc-platform/infra',
@@ -795,16 +795,14 @@ test('Morning only offers inline Refresh for an empty automatic apply run on mas
         pr_number: 0,
         wave: 1,
     };
-    const allowed = (event, dispatch, selected = '0', flag = '') =>
+    const allowed = (event, dispatch, flag = '') =>
         runInNewContext(gate.if, {
             github: {...github, ...event},
             inputs: {...inputs, ...dispatch},
-            steps: {plan: {outputs: {selected}}},
             vars: {DEPENDENCY_TRAIN_MORNING_REFRESH_ENABLED: flag},
             toJSON: JSON.stringify,
         });
     assert.equal(allowed(), true);
-    assert.equal(allowed({}, {}, '1'), false);
     assert.equal(allowed({ref: 'refs/heads/codex/test'}), false);
     for (const override of [
         {dry_run: true},
@@ -817,7 +815,7 @@ test('Morning only offers inline Refresh for an empty automatic apply run on mas
         assert.equal(allowed({}, override), false);
     }
     assert.equal(allowed({event_name: 'schedule'}), false);
-    assert.equal(allowed({event_name: 'schedule'}, {}, '0', 'true'), true);
+    assert.equal(allowed({event_name: 'schedule'}, {}, 'true'), true);
     assert.equal(jobs.refresh.uses, './.github/workflows/dependency-refresh.yml');
     assert.deepEqual(Object.keys(jobs.refresh.secrets), [
         'INFRA_APPROVER_PAT',
@@ -834,7 +832,20 @@ test('Morning only offers inline Refresh for an empty automatic apply run on mas
     };
     assert.equal(runInNewContext(refresh.refresh.if, inline), true);
     assert.equal(runInNewContext(refresh.refresh.if, {...inline, github: {}}), false);
-    assert.equal(runInNewContext(refresh.reconcile.if, {...inline, cancelled: () => false}), false);
+    for (const receipt of ['', 'prepared']) {
+        assert.equal(
+            runInNewContext(refresh.reconcile.if.replace('needs.publish-group', 'needs.publish'), {
+                ...inline,
+                cancelled: () => false,
+                needs: {publish: {outputs: {receipt: ''}}, refresh: {outputs: {receipt}}},
+            }),
+            Boolean(receipt),
+        );
+    }
+    assert.match(
+        jobs.select.steps.find(({id}) => id === 'plan').env.DEPENDENCY_TRAIN_REFRESH_RECEIPT,
+        /needs\.refresh\.outputs\.receipt/,
+    );
     for (const result of ['success', 'skipped', 'failure', 'cancelled']) {
         assert.equal(
             runInNewContext(jobs.select.if, {

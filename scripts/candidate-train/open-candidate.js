@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {isDeepStrictEqual} = require('node:util');
 const {OWNER, SHA, github, pages, read, validatePlan} = require('./common');
+const {readRefreshReceipt} = require('./refresh-receipt');
 
 /** Read data as Git blobs, never following a symlink or executing the candidate. */
 async function candidateFile(sha, name, request) {
@@ -34,7 +35,7 @@ function sourceIdentities(plan) {
 }
 
 /** Only replace a bot-owned immutable candidate for the exact selected group. */
-async function staleCandidate(pr, plan, request) {
+async function staleCandidate(pr, plan, request, receipt) {
     if (
         pr.state !== 'open' ||
         pr.user?.login !== 'diplodoc-bot' ||
@@ -58,7 +59,8 @@ async function staleCandidate(pr, plan, request) {
         old.cli.sha === plan.cli.sha ||
         old.schema !== plan.schema ||
         !isDeepStrictEqual(old.cohort?.dependency, plan.cohort?.dependency) ||
-        !isDeepStrictEqual(sourceIdentities(old), sourceIdentities(plan))
+        (!isDeepStrictEqual(sourceIdentities(old), sourceIdentities(plan)) &&
+            !isDeepStrictEqual(sourceIdentities(old), receipt?.previousSources))
     )
         return null;
 
@@ -66,7 +68,13 @@ async function staleCandidate(pr, plan, request) {
 }
 
 /** Read open candidates before building and again in the publisher. */
-async function preparationStatus(plan, request = github, currentNumber) {
+async function preparationStatus(plan, request = github, currentNumber, receipt) {
+    if (receipt?.previousSources) {
+        assert.equal(plan.cli.sha, receipt.cliSha);
+        assert.equal(plan.metapackageSha, receipt.metapackageSha);
+        assert.deepEqual(plan.cohort.dependency, receipt.dependency);
+        assert.deepEqual(sourceIdentities(plan), sourceIdentities({selected: receipt.sources}));
+    }
     const pulls = await pages(`/repos/${OWNER}/cli/pulls?state=open&base=master`, request);
     const active = pulls.filter((pr) => {
         assert.equal(typeof pr.head?.ref, 'string', 'Missing open PR branch evidence');
@@ -81,7 +89,8 @@ async function preparationStatus(plan, request = github, currentNumber) {
 
         return {number, url: `https://github.com/${OWNER}/cli/pull/${number}`};
     });
-    const replacement = active.length === 1 ? await staleCandidate(active[0], plan, request) : null;
+    const replacement =
+        active.length === 1 ? await staleCandidate(active[0], plan, request, receipt) : null;
 
     return {available: active.length === 0 || replacement !== null, candidates, replacement};
 }
@@ -104,7 +113,14 @@ function renderPreparationStatus(status) {
 
 if (require.main === module) {
     Promise.resolve()
-        .then(() => preparationStatus(validatePlan(read('train-plan.json'))))
+        .then(() =>
+            preparationStatus(
+                validatePlan(read('train-plan.json')),
+                github,
+                undefined,
+                readRefreshReceipt(process.env),
+            ),
+        )
         .then((status) => {
             fs.appendFileSync(
                 process.env.GITHUB_OUTPUT,

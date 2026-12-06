@@ -452,25 +452,32 @@ before concluding that all updates are exhausted. An outdated base, missing
 consumer, competing PR, incompatible range or unmet required check can keep an
 existing update out of the selection.
 
-### Refresh from Morning when no group is ready
+### Prepare a group from Morning
 
-Set `DEPENDENCY_TRAIN_MORNING_REFRESH_ENABLED=true` to enable this fallback on
-scheduled Morning runs. The variable defaults to disabled. An explicit manual
-Morning dispatch on `infra/master` with `dry_run: false`, `selection_mode: cohort`,
-`wave: 1` and no explicit PRs also allows the fallback. Dry runs only report
-selection. A ready group follows the ordinary path. An open temporary CLI PR
-blocks the fallback.
+Set `DEPENDENCY_TRAIN_MORNING_REFRESH_ENABLED=true` to enable preparation on
+scheduled Morning runs. The variable defaults to disabled. A live manual
+Morning dispatch on `infra/master`, in automatic cohort mode at `wave: 1`, also
+allows preparation. Dry runs only report selection.
 
-Morning calls Refresh for at most one group and honors the same repository
-scope and risk selection. `DEPENDENCY_TRAIN_PREPARE_MISSING_ENABLED=true` also
-allows the reviewed missing-lockfile path below. The fallback can run without
-the separate Refresh schedule.
+Morning prepares one group. It uses the ready discovery group when available,
+or selects one group eligible for Refresh under the same scope and risk policy.
+`DEPENDENCY_TRAIN_PREPARE_MISSING_ENABLED=true` also allows the existing
+missing-lockfile preparation. An open candidate blocks writes unless it is a
+bot-owned candidate on an older CLI baseline for the exact group. If Morning
+refreshes or replaces source PRs, its workflow receipt binds the previous
+source identities and the updated heads. The publisher rechecks the final
+group and closes the stale candidate only after publishing its replacement.
 
-Morning waits up to 40 minutes for the required checks on each recorded source
-head, including the deep comparison and its artifact when required. A failed
-check, changed head or base, or timeout stops the run. Once checks pass, Morning
-revalidates that same group and continues the normal CLI build, exact version
-verification and publication. Merging the source PRs remains a separate action.
+Morning waits for CI on the refreshed source SHAs before planning alignment.
+It can prepare a source PR for the reviewed `fast-xml-parser` patch when the
+same package context in the frozen CLI lock has a newer compatible patch and
+its installed child identities are unchanged. The publisher reads the
+canonical lockfiles and repeats that comparison. Morning waits again for green
+CI on any new source head, then resumes the ordinary build and exact installed
+version checks. Both waits use the existing bounded exact-head CI gate. A
+failed check, changed source or baseline, or timeout stops preparation. The
+separate Refresh schedule is optional and source merges still require an
+explicit operator action.
 
 ### Reconcile additional CLI-pinned versions
 

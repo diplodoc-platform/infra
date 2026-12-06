@@ -12,12 +12,26 @@ const {fetchCheckRuns, fetchRequiredChecks, latestRequiredRun} = require('../aut
 const WAIT_MS = 40 * 60_000;
 const POLL_MS = 60_000;
 
+function sourceReferences(sources) {
+    return sources
+        .map(({repo, number, sha, baseSha}) => ({repo, number, sha, baseSha}))
+        .sort((a, b) => a.repo.localeCompare(b.repo));
+}
+
 function writeRefreshReceipt(plan, sources, env) {
     if (!sources?.length || env.DEPENDENCY_TRAIN_INLINE_REFRESH !== 'true') return;
+    const previous = sourceReferences(plan.previousSources || plan.group.sources || []);
     const receipt = {
         toolSha: plan.toolSha,
         dependency: plan.group.dependency,
         baseline: plan.group.baseline || [],
+        ...(plan.cliSha
+            ? {
+                  cliSha: plan.cliSha,
+                  metapackageSha: plan.metapackageSha,
+                  ...(sources.length === previous.length ? {previousSources: previous} : {}),
+              }
+            : {}),
         sources: sources
             .map(({repo, number, sha, baseSha, risk, profile}) => ({
                 repo,
@@ -57,6 +71,23 @@ function readRefreshReceipt(env) {
         assertRiskProfile(item.risk, item.profile);
     }
     assert.ok(Array.isArray(receipt.baseline));
+    if (receipt.cliSha) {
+        assert.match(receipt.cliSha, SHA);
+        assert.match(receipt.metapackageSha, SHA);
+    }
+    if (receipt.previousSources) {
+        assert.ok(receipt.cliSha);
+        assert.deepEqual(receipt.previousSources, sourceReferences(receipt.previousSources));
+        assert.deepEqual(
+            receipt.previousSources.map(({repo}) => repo),
+            requests.map(({repo}) => repo),
+        );
+        for (const {number, sha, baseSha} of receipt.previousSources) {
+            assert.ok(Number.isSafeInteger(number) && number > 0);
+            assert.match(sha, SHA);
+            assert.match(baseSha, SHA);
+        }
+    }
     return {...receipt, requests};
 }
 
@@ -142,4 +173,4 @@ async function waitForRefreshedGroup(
     }
 }
 
-module.exports = {writeRefreshReceipt, readRefreshReceipt, waitForRefreshedGroup};
+module.exports = {sourceReferences, writeRefreshReceipt, readRefreshReceipt, waitForRefreshedGroup};
