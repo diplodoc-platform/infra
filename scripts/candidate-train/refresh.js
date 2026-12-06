@@ -11,6 +11,7 @@ const {planTrain} = require('./plan');
 const {BOT, isPreparedSource} = require('./prepare-policy');
 const {assertPreparedCI} = require('./prepare-ci');
 const {writeRefreshReceipt} = require('./refresh-receipt');
+const {preparationStatus, renderPreparationStatus} = require('./open-candidate');
 
 const REBASE = `
 mutation Rebase($id: ID!, $head: GitObjectID!) {
@@ -182,6 +183,10 @@ async function applyRefresh(
     const checkBaseline = async () => {
         const metapackage = await request(`/repos/${OWNER}/diplodoc/branches/master`);
         assert.equal(metapackage.commit.sha, plan.metapackageSha, 'Metapackage advanced');
+        if (plan.cliSha) {
+            const cli = await request(`/repos/${OWNER}/cli/branches/master`);
+            assert.equal(cli.commit.sha, plan.cliSha, 'CLI advanced');
+        }
         for (const item of baseline) {
             assert.match(item.repo, REPO);
             assert.match(item.sha, SHA);
@@ -257,11 +262,25 @@ async function run(env) {
         return;
     }
     const plan = await planTrain(env, undefined, undefined, refreshOptions(env));
+    let blocked = false;
+    if (plan.cliSha && plan.group) {
+        const status = await preparationStatus({
+            schema: 2,
+            cli: {sha: plan.cliSha},
+            cohort: {dependency: plan.group.dependency},
+            selected: plan.group.sources,
+        });
+        if (!status.available) {
+            summary(renderPreparationStatus(status));
+            blocked = true;
+            plan.group = null;
+        }
+    }
     write(file, plan);
     const missing = plan.group?.missing || [];
     fs.appendFileSync(
         env.GITHUB_OUTPUT,
-        `found=${Boolean(plan.group)}\nmissing=${missing.map(({repo}) => repo).join(',')}\n`,
+        `found=${Boolean(plan.group)}\nmissing=${missing.map(({repo}) => repo).join(',')}\nblocked=${blocked}\n`,
     );
     if (!plan.group) {
         summary('No eligible group selected. See the plan artifact for exclusions.');
@@ -282,6 +301,7 @@ async function run(env) {
 function refreshOptions(env) {
     return {
         refresh: true,
+        includeCurrent: env.DEPENDENCY_TRAIN_INLINE_REFRESH === 'true',
         prepareMissing: env.DEPENDENCY_TRAIN_PREPARE_MISSING === 'true',
         target: env.DEPENDENCY_TRAIN_REFRESH_TARGET || '',
     };

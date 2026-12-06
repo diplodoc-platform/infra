@@ -34,6 +34,8 @@ on:
       from_morning:
         type: boolean
         required: true
+      morning_target:
+        type: string
       repositories:
         type: string
       risk_level:
@@ -52,7 +54,10 @@ on:
     outputs:
       receipt:
         description: 'Exact source heads and bases after successful group preparation'
-        value: ${{ jobs.publish-group.outputs.receipt || jobs.refresh.outputs.receipt }}
+        value: ${{ jobs.publish-reconciliation.outputs.receipt || jobs.reconcile.outputs.receipt || jobs.publish-group.outputs.receipt || jobs.refresh.outputs.receipt }}
+      blocked:
+        description: 'An open CLI candidate prevents preparing this group'
+        value: ${{ jobs.refresh.outputs.blocked }}
 
 permissions:
   actions: read
@@ -75,6 +80,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
+      blocked: ${{ steps.plan.outputs.blocked }}
       missing: ${{ steps.plan.outputs.missing }}
       plan-artifact: ${{ steps.plan-artifact.outputs.artifact-id }}
       receipt: ${{ steps.apply.outputs.receipt }}
@@ -98,7 +104,8 @@ jobs:
           DEPENDENCY_TRAIN_RISK_LEVEL: ${{ inputs.risk_level || 'auto' }}
           DEPENDENCY_TRAIN_MAX_RISK: ${{ vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}
           DEPENDENCY_TRAIN_PREPARE_MISSING: ${{ (inputs.from_morning == true && inputs.prepare_missing == true) || (inputs.from_morning != true && github.event_name == 'schedule' && vars.DEPENDENCY_TRAIN_PREPARE_MISSING_ENABLED == 'true') || (inputs.from_morning != true && github.event_name == 'workflow_dispatch' && inputs.prepare_missing == true) }}
-          DEPENDENCY_TRAIN_REFRESH_TARGET: ${{ inputs.target }}
+          DEPENDENCY_TRAIN_REFRESH_TARGET: ${{ inputs.from_morning && inputs.morning_target || inputs.target }}
+          DEPENDENCY_TRAIN_INLINE_REFRESH: ${{ inputs.from_morning == true }}
         run: node scripts/candidate-train/refresh.js
       - name: Generate and validate locks without write credentials
         if: steps.plan.outputs.missing != ''
@@ -174,22 +181,24 @@ jobs:
           DEPENDENCY_TRAIN_MAX_RISK: ${{ inputs.risk_level && inputs.risk_level != 'auto' && inputs.risk_level || vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}
           DEPENDENCY_TRAIN_MISSING_REPOS: ${{ needs.refresh.outputs.missing }}
           DEPENDENCY_TRAIN_PREPARE_MISSING: 'true'
-          DEPENDENCY_TRAIN_REFRESH_TARGET: ${{ inputs.target }}
+          DEPENDENCY_TRAIN_REFRESH_TARGET: ${{ inputs.from_morning && inputs.morning_target || inputs.target }}
           DEPENDENCY_TRAIN_INLINE_REFRESH: ${{ inputs.from_morning == true }}
         run: node scripts/candidate-train/prepare-publish.js
 
   reconcile:
     name: Plan additional dependency alignment
-    needs: refresh
+    needs: [refresh, publish-group]
     if: >-
       !cancelled() &&
-      inputs.from_morning != true &&
-      ((github.event_name == 'workflow_dispatch' && inputs.reconcile == true) ||
-       (github.event_name == 'schedule' && needs.refresh.result == 'success' &&
-        vars.DEPENDENCY_TRAIN_RECONCILE_ENABLED == 'true'))
+      ((inputs.from_morning == true && (needs.publish-group.outputs.receipt != '' || needs.refresh.outputs.receipt != '')) ||
+       (inputs.from_morning != true &&
+        ((github.event_name == 'workflow_dispatch' && inputs.reconcile == true) ||
+         (github.event_name == 'schedule' && needs.refresh.result == 'success' &&
+          vars.DEPENDENCY_TRAIN_RECONCILE_ENABLED == 'true'))))
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     outputs:
+      receipt: ${{ steps.reconcile.outputs.receipt }}
       repositories: ${{ steps.reconcile.outputs.repositories }}
       artifact: ${{ steps.artifact.outputs.artifact-id }}
     steps:
@@ -207,7 +216,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEPENDENCY_TRAIN_REPOSITORIES: ${{ inputs.repositories || vars.DEPENDENCY_TRAIN_REPOSITORIES }}
-          DEPENDENCY_TRAIN_MAX_RISK: ${{ vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}
+          DEPENDENCY_TRAIN_MAX_RISK: ${{ inputs.risk_level && inputs.risk_level != 'auto' && inputs.risk_level || vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}
+          DEPENDENCY_TRAIN_RISK_LEVEL: ${{ inputs.risk_level || 'auto' }}
+          DEPENDENCY_TRAIN_SELECTION_MODE: cohort
+          DEPENDENCY_TRAIN_INLINE_REFRESH: ${{ inputs.from_morning == true }}
+          DEPENDENCY_TRAIN_REFRESH_RECEIPT: ${{ needs.publish-group.outputs.receipt || needs.refresh.outputs.receipt }}
           DEPENDENCY_TRAIN_COHORT_PRS: ${{ inputs.reconcile_prs || '' }}
           DEPENDENCY_TRAIN_RECONCILE_TARGET: ${{ inputs.target || '' }}
         run: node scripts/candidate-train/reconcile.js
@@ -220,16 +233,18 @@ jobs:
 
   publish-reconciliation:
     name: Publish reconciled source PRs
-    needs: reconcile
+    needs: [reconcile, refresh, publish-group]
     # A manual reconcile deliberately skips the ordinary refresh ancestor.
     if: >-
       !cancelled() &&
       needs.reconcile.result == 'success' &&
       needs.reconcile.outputs.repositories != '' &&
       github.ref == 'refs/heads/master' &&
-      (github.event_name == 'schedule' || inputs.dry_run == false)
+      (inputs.from_morning == true || github.event_name == 'schedule' || inputs.dry_run == false)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      receipt: ${{ steps.apply.outputs.receipt }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -255,12 +270,17 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
       - name: Revalidate the exact group and open source PRs
+        id: apply
         env:
           GH_TOKEN: ${{ github.token }}
           TRAIN_REFRESH_TOKEN: ${{ secrets.INFRA_APPROVER_PAT }}
           TRAIN_GROUP_APP_TOKEN: ${{ steps.app.outputs.token }}
           DEPENDENCY_TRAIN_REPOSITORIES: ${{ inputs.repositories || vars.DEPENDENCY_TRAIN_REPOSITORIES }}
-          DEPENDENCY_TRAIN_MAX_RISK: ${{ vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}
+          DEPENDENCY_TRAIN_MAX_RISK: ${{ inputs.risk_level && inputs.risk_level != 'auto' && inputs.risk_level || vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}
+          DEPENDENCY_TRAIN_RISK_LEVEL: ${{ inputs.risk_level || 'auto' }}
+          DEPENDENCY_TRAIN_SELECTION_MODE: cohort
+          DEPENDENCY_TRAIN_INLINE_REFRESH: ${{ inputs.from_morning == true }}
+          DEPENDENCY_TRAIN_REFRESH_RECEIPT: ${{ needs.publish-group.outputs.receipt || needs.refresh.outputs.receipt }}
           DEPENDENCY_TRAIN_COHORT_PRS: ${{ inputs.reconcile_prs || '' }}
           DEPENDENCY_TRAIN_RECONCILE_TARGET: ${{ inputs.target || '' }}
           DEPENDENCY_TRAIN_RECONCILE_REPOS: ${{ needs.reconcile.outputs.repositories }}

@@ -197,7 +197,13 @@ async function planTrain(
     env = process.env,
     request = (route) => github(route, {token: env.GH_TOKEN}),
     evidence = {fetchCheckRuns, fetchRequiredChecks},
-    {refresh = false, prepareMissing = false, target = '', includeAlternatives = false} = {},
+    {
+        refresh = false,
+        prepareMissing = false,
+        target = '',
+        includeAlternatives = false,
+        includeCurrent = false,
+    } = {},
 ) {
     const refreshed = readRefreshReceipt(env);
     assert.ok(!refreshed || !refresh, 'Refresh cannot consume its own receipt');
@@ -221,7 +227,10 @@ async function planTrain(
     if (refresh) assert.equal(mode, 'cohort');
     assert.ok(!prepareMissing || refresh, 'Missing-source preparation belongs to Refresh');
     if (target) {
-        assert.ok(prepareMissing, 'Enable missing-source preparation to select a target');
+        assert.ok(
+            prepareMissing || includeCurrent,
+            'Enable missing-source preparation to select a target',
+        );
         const separator = target.lastIndexOf('@');
         assert.ok(separator > 0, 'Use an exact package@version target');
         preparedBranch({name: target.slice(0, separator), version: target.slice(separator + 1)});
@@ -240,6 +249,14 @@ async function planTrain(
     assert.ok(cli, 'Missing CLI in the metapackage');
     cli.sha = (await request(`/repos/${OWNER}/cli/branches/master`)).commit.sha;
     cli.manifest = JSON.parse(await fileAt('cli', cli.sha, 'package.json', request));
+    if (refreshed?.cliSha) {
+        assert.equal(cli.sha, refreshed.cliSha, 'CLI advanced during Morning preparation');
+        assert.equal(
+            metapackageSha,
+            refreshed.metapackageSha,
+            'Metapackage advanced during Morning preparation',
+        );
+    }
     const {repositories: repos, unsupported} = repositoryTargets(graph, requested);
     const registry = yaml.load(fs.readFileSync('dependency-policy.yml', 'utf8')).entries;
     const inventory = [];
@@ -441,9 +458,11 @@ async function planTrain(
                 ...(group.missing ? {missing: group.missing} : {}),
             });
             const complete = eligibleGroups.filter(matchesTarget);
-            let group = complete.find(({requests}) =>
-                requests.some(({repo, number}) => sources.get(`${repo}#${number}`).refreshTo),
-            );
+            let group = includeCurrent
+                ? complete[0]
+                : complete.find(({requests}) =>
+                      requests.some(({repo, number}) => sources.get(`${repo}#${number}`).refreshTo),
+                  );
             let preparationBlocked;
             if (!group && prepareMissing && !complete.length) {
                 const active = new Set(
@@ -472,6 +491,7 @@ async function planTrain(
             return {
                 toolSha: env.GITHUB_SHA,
                 metapackageSha,
+                ...(includeCurrent ? {cliSha: cli.sha} : {}),
                 group: group ? describe(group) : null,
                 excluded,
                 blockedGroups,
@@ -732,6 +752,10 @@ function renderSelection(plan) {
 async function select(env, mode) {
     const receipt = readRefreshReceipt(env);
     if (mode === 'resume' && !receipt) {
+        if (env.DEPENDENCY_TRAIN_REFRESH_REQUIRED === 'true') {
+            fs.appendFileSync(env.GITHUB_OUTPUT, 'selected=0\nattempts=0\n');
+            return;
+        }
         const plan = validatePlan(read('train-plan.json'));
         let attempts = 1;
         while (attempts < MAX_GROUP_ATTEMPTS && fs.existsSync(`train-plan-${attempts}.json`))
@@ -744,7 +768,9 @@ async function select(env, mode) {
     }
     if (receipt) {
         assert.equal(mode, 'resume');
-        assert.equal(validatePlan(read('train-plan.json')).selected.length, 0);
+        const discovered = validatePlan(read('train-plan.json'));
+        if (discovered.selected.length)
+            assert.deepEqual(discovered.cohort?.dependency, receipt.dependency);
         const request = (route) => github(route, {token: env.GH_TOKEN});
         await waitForRefreshedGroup(receipt, request, env.GH_TOKEN);
     }
@@ -758,7 +784,8 @@ async function select(env, mode) {
     }
     fs.appendFileSync(
         env.GITHUB_OUTPUT,
-        `selected=${plan.selected.length}\nattempts=${1 + alternatives.length}\n`,
+        `selected=${plan.selected.length}\nattempts=${1 + alternatives.length}\n` +
+            `target=${plan.cohort?.dependency ? `${plan.cohort.dependency.name}@${plan.cohort.dependency.version}` : ''}\n`,
     );
     fs.appendFileSync(env.GITHUB_STEP_SUMMARY, renderSelection(plan));
 }

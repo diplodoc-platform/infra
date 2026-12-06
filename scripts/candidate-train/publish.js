@@ -24,6 +24,7 @@ const {planTrain} = require('./plan');
 const {parseCohort} = require('./cohort');
 const {runtimeArtifacts, buildReceipts} = require('./artifacts');
 const {preparationStatus} = require('./open-candidate');
+const {readRefreshReceipt} = require('./refresh-receipt');
 const {closeCandidate} = require('./submodules');
 
 function validatePayload(plan, directory, locks, baselineLock) {
@@ -340,8 +341,8 @@ async function verifyExistingCandidate(plan, sha, entries, request) {
     );
 }
 
-async function requirePreparation(plan, request, currentNumber) {
-    const status = await preparationStatus(plan, request, currentNumber);
+async function requirePreparation(plan, request, env, currentNumber) {
+    const status = await preparationStatus(plan, request, currentNumber, readRefreshReceipt(env));
     assert.ok(
         status.available,
         'An earlier candidate is still open; resolve it before starting another train',
@@ -401,7 +402,7 @@ async function publish(plan, directory, env = process.env, request = github) {
             ['dependency-train/plan.json', Buffer.from(JSON.stringify(plan, null, 2) + '\n')],
         ];
         await verifyExistingCandidate(plan, pr.head.sha, entries, request);
-        const replacement = await requirePreparation(plan, request, pr.number);
+        const replacement = await requirePreparation(plan, request, env, pr.number);
         await unchangedSources(plan, request);
         assertCandidatePr(await request(`${prefix}/pulls/${pr.number}`), branch, pr.head.sha);
         await closeReplacedCandidate(plan, replacement, request, appRequest);
@@ -418,7 +419,7 @@ async function publish(plan, directory, env = process.env, request = github) {
             plan,
         };
     }
-    const replacement = await requirePreparation(plan, request);
+    const replacement = await requirePreparation(plan, request, env);
     const base = await request(`${prefix}/git/commits/${plan.cli.sha}`);
     const tree = [];
     for (const file of files) {

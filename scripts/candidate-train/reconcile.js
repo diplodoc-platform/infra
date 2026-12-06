@@ -21,7 +21,8 @@ const {assertPreparedCI} = require('./prepare-ci');
 const {BOT} = require('./prepare-policy');
 const {
     MAX_EXTRA_DEPENDENCIES,
-    APP_RECONCILE_REPO,
+    BASELINE_PATCHES,
+    APP_RECONCILE_REPOS,
     APP_RECONCILE_AUTHOR,
     reconciliationSeed,
     reconciliationBranch,
@@ -32,6 +33,11 @@ const {withArchives, assertDependencyDelta} = require('./build');
 const {runtimeArtifacts} = require('./artifacts');
 const {assembleCliLock} = require('./cli-lock');
 const {groupRisk} = require('./risk');
+const {
+    readRefreshReceipt,
+    waitForRefreshedGroup,
+    writeRefreshReceipt,
+} = require('./refresh-receipt');
 
 function gitHubReader(env) {
     return (route, options) => github(route, {...options, token: env.GH_TOKEN});
@@ -62,7 +68,7 @@ async function selectGroup(env, request) {
 }
 
 /** Render canonical replacements for a single, already complete group. No package code runs. */
-async function planReconciliation(plan, maxRisk, request) {
+async function planReconciliation(plan, maxRisk, request, {baselinePatchesOnly = false} = {}) {
     if (!plan) return {proposals: [], blockers: []};
     validatePlan(plan);
     assert.equal(plan.schema, 2);
@@ -80,6 +86,13 @@ async function planReconciliation(plan, maxRisk, request) {
         locks.set(node.repo, head);
         const source = plan.selected.find(({repo}) => repo === node.repo);
         if (!source) continue;
+        if (
+            baselinePatchesOnly &&
+            !Object.keys(source.manifest.dependencies || {}).some((name) =>
+                BASELINE_PATCHES.has(name),
+            )
+        )
+            continue;
 
         const prefix = `/repos/${OWNER}/${node.repo}`;
         const pr = await request(`${prefix}/pulls/${source.number}`);
@@ -120,6 +133,7 @@ async function planReconciliation(plan, maxRisk, request) {
             lock,
             changes,
             risk: assessment.maxRisk,
+            profile: assessment.verificationProfile,
         });
     }
     const extra = new Set(proposals.flatMap(({changes}) => changes.map(({name}) => name)));
@@ -251,18 +265,20 @@ async function publishReconciliation(report, env, request = github) {
         plan,
         env.DEPENDENCY_TRAIN_MAX_RISK || groupRisk(plan.selected),
         reader,
+        {baselinePatchesOnly: Boolean(readRefreshReceipt(env))},
     );
     assert.deepEqual(canonical, {proposals: report.proposals, blockers: report.blockers});
     const pending = canonical.proposals.filter(({existing}) => !existing);
     assert.ok(pending.length && !canonical.blockers.length);
     assert.equal(env.DEPENDENCY_TRAIN_RECONCILE_REPOS, pending.map(({repo}) => repo).join(','));
 
-    const appAuthorEnabled = approvalRepositories(
+    const approvedRepos = approvalRepositories(
         env.DEPENDENCY_TRAIN_BOT_APPROVAL_REPOSITORIES,
         plan.graph,
-    ).has(APP_RECONCILE_REPO);
+    );
+    const appAuthorEnabled = (repo) => APP_RECONCILE_REPOS.has(repo) && approvedRepos.has(repo);
     let bot;
-    if (!appAuthorEnabled || pending.some(({repo}) => repo !== APP_RECONCILE_REPO)) {
+    if (pending.some(({repo}) => !appAuthorEnabled(repo))) {
         bot = await botRequest('/user');
         assert.equal(bot.login, BOT);
         assert.ok(Number.isSafeInteger(bot.id) && bot.id > 0);
@@ -270,7 +286,20 @@ async function publishReconciliation(report, env, request = github) {
 
     const opened = [];
     for (const item of pending) {
-        const appAuthored = appAuthorEnabled && item.repo === APP_RECONCILE_REPO;
+        if (env.DEPENDENCY_TRAIN_INLINE_REFRESH === 'true') {
+            for (const [repo, sha] of [
+                ['cli', plan.cli.sha],
+                ['diplodoc', plan.metapackageSha],
+            ]) {
+                const current = await reader(`/repos/${OWNER}/${repo}/branches/master`);
+                assert.equal(
+                    current.commit.sha,
+                    sha,
+                    `${repo}: baseline advanced before reconciliation`,
+                );
+            }
+        }
+        const appAuthored = appAuthorEnabled(item.repo);
         opened.push(
             await openReconciliation(
                 item,
@@ -367,22 +396,79 @@ async function openReconciliation(item, dependency, bot, request, appRequest, op
     return `https://github.com/${OWNER}/${item.repo}/pull/${pr.number}`;
 }
 
+async function continueMorning(receipt, proposals, opened, env, request) {
+    if (!receipt || !proposals.length) return;
+
+    const pending = new Map(
+        opened.map((url) => {
+            const match =
+                /^https:\/\/github\.com\/diplodoc-platform\/([a-z0-9-]+)\/pull\/([1-9]\d*)$/.exec(
+                    url,
+                );
+            assert.ok(match, 'Invalid reconciled PR URL');
+            const [, repo, number] = match;
+            return [repo, Number(number)];
+        }),
+    );
+    const sources = new Map(receipt.sources.map((item) => [item.repo, item]));
+
+    for (const {repo, number: seed, sha, baseSha, existing, risk, profile} of proposals) {
+        const original = sources.get(repo);
+        assert.equal(original.number, seed);
+        assert.equal(original.sha, sha);
+        assert.equal(original.baseSha, baseSha);
+        const number = existing || pending.get(repo);
+        assert.ok(Number.isSafeInteger(number) && number > 0);
+        const pr = await request(`/repos/${OWNER}/${repo}/pulls/${number}`);
+        assert.equal(pr.number, number);
+        assert.equal(pr.state, 'open');
+        assert.equal(pr.draft, false);
+        assert.equal(pr.base.ref, 'master');
+        assert.equal(pr.base.sha, baseSha);
+        assert.equal(pr.base.repo.full_name, `${OWNER}/${repo}`);
+        assert.equal(pr.head.repo.full_name, `${OWNER}/${repo}`);
+        assert.match(pr.head.sha, SHA);
+        assert.deepEqual(reconciliationSeed(pr), {number: seed, sha});
+        sources.set(repo, {repo, number, sha: pr.head.sha, baseSha, risk, profile});
+    }
+
+    writeRefreshReceipt(
+        {
+            ...receipt,
+            group: {
+                dependency: receipt.dependency,
+                baseline: receipt.baseline,
+                sources: receipt.sources,
+            },
+        },
+        [...sources.values()],
+        env,
+    );
+}
+
 async function run(env) {
     const file = 'dependency-reconciliation.json';
     const summary = (lines) => fs.appendFileSync(env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
+    const receipt = readRefreshReceipt(env);
+    const request = gitHubReader(env);
     if (process.argv[2] === 'apply') {
-        const opened = await publishReconciliation(read(file), env);
+        const report = read(file);
+        const opened = await publishReconciliation(report, env);
         summary(opened.map((url) => `- Opened ${url}`));
+        await continueMorning(receipt, report.proposals, opened, env, request);
         return;
     }
-    const request = gitHubReader(env);
+    if (receipt) await waitForRefreshedGroup(receipt, request, env.GH_TOKEN);
     const plan = await selectGroup(env, request);
     const {proposals, blockers} = await planReconciliation(
         plan,
         env.DEPENDENCY_TRAIN_MAX_RISK || (plan ? groupRisk(plan.selected) : 'low'),
         request,
+        {baselinePatchesOnly: Boolean(receipt)},
     );
     write(file, {plan, proposals, blockers});
+    if (receipt && !blockers.length && proposals.every(({existing}) => existing))
+        await continueMorning(receipt, proposals, [], env, request);
     fs.appendFileSync(
         env.GITHUB_OUTPUT,
         `repositories=${
@@ -404,6 +490,8 @@ async function run(env) {
         ),
         ...(proposals.length ? [] : ['No additional CLI-pinned dependencies to reconcile.']),
     ]);
+    if (receipt)
+        assert.ok(!blockers.length, 'Selected dependency group has reconciliation blockers');
 }
 
 if (require.main === module) {
@@ -413,4 +501,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = {openReconciliation, planReconciliation, publishReconciliation};
+module.exports = {openReconciliation, planReconciliation, publishReconciliation, continueMorning};

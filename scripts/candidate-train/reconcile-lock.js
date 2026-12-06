@@ -11,7 +11,9 @@ const MAX_EXTRA_DEPENDENCIES = 5;
 const RUNTIME = ['dependencies', 'optionalDependencies', 'peerDependencies'];
 const STABLE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const BRANCH = /^codex\/dependency-group-reconcile-([1-9]\d*)-([a-f0-9]{40})$/;
-const APP_RECONCILE_REPO = 'algolia-extension';
+// Reviewed security-sensitive runtime patches eligible for frozen-lock alignment.
+const BASELINE_PATCHES = new Set(['fast-xml-parser']);
+const APP_RECONCILE_REPOS = new Set(['algolia-extension', 'translation']);
 const APP_RECONCILE_AUTHOR = 'diplodoc-app[bot]';
 const APP_RECONCILE_AUTHOR_ID = 238451397;
 
@@ -23,10 +25,12 @@ function reconciliationBranch(number, sha) {
 
 function reconciliationSeed(pr) {
     const match = BRANCH.exec(pr.head?.ref || '');
-    const appRepository = `${OWNER}/${APP_RECONCILE_REPO}`;
+    const repo = pr.base?.repo?.full_name?.split('/')[1];
+    const appRepository = `${OWNER}/${repo}`;
     const appAuthored =
         pr.user?.login === APP_RECONCILE_AUTHOR &&
         pr.user?.id === APP_RECONCILE_AUTHOR_ID &&
+        APP_RECONCILE_REPOS.has(repo) &&
         pr.base?.repo?.full_name === appRepository &&
         pr.head?.repo?.full_name === appRepository &&
         pr.base.ref === 'master';
@@ -88,11 +92,74 @@ function scopedHostPins(manifest, cli) {
     return pins;
 }
 
+function sameIdentity(left, right) {
+    return (
+        left &&
+        right &&
+        ['version', 'resolved', 'integrity'].every((field) => left[field] === right[field])
+    );
+}
+
+// A frozen CLI resolution may be reused from the same package and dependency
+// edge. Do not copy a hoisted provider from an unrelated consumer.
+function lockedPatch(source, cli, name, key) {
+    if (!BASELINE_PATCHES.has(name)) return;
+
+    const root = source.packages[''];
+    const owners = Object.keys(cli.packages).filter(
+        (context) => packageName(context) === root.name,
+    );
+    if (!owners.length) return;
+
+    const old = source.packages[key];
+    const targets = owners.map((context) => lookup(cli, context, name));
+    const target = targets[0];
+    const provider = cli.packages[target];
+    if (!registryIdentity(name, provider) || !registryIdentity(name, old)) return;
+    if (
+        provider.version.split('.').slice(0, 2).join('.') !==
+            old.version.split('.').slice(0, 2).join('.') ||
+        !satisfiesStable(old.version, `<${provider.version}`)
+    )
+        return;
+    if (
+        !owners.every((context, index) => {
+            const owner = cli.packages[context];
+            return (
+                owner.version === root.version &&
+                owner.dependencies?.[name] === root.dependencies[name] &&
+                sameIdentity(cli.packages[targets[index]], provider)
+            );
+        })
+    )
+        return;
+
+    // Permit a new range on the same child only if its locked identity is
+    // identical in the source and in every CLI context.
+    const oldChildren = Object.keys(old.dependencies || {}).sort();
+    const newChildren = Object.keys(provider.dependencies || {}).sort();
+    if (!isDeepStrictEqual(oldChildren, newChildren)) return;
+    if (
+        !newChildren.every((child) => {
+            const resolution = source.packages[lookup(source, key, child)];
+            return (
+                resolution &&
+                satisfiesStable(resolution.version, provider.dependencies[child]) &&
+                targets.every((context) =>
+                    sameIdentity(cli.packages[lookup(cli, context, child)], resolution),
+                )
+            );
+        })
+    )
+        return;
+    return provider;
+}
+
 function alignmentTargets(before, source, cli, manifest, primary) {
     const owned = sourceOwnedContexts(source);
     const overrides = scopedHostPins(manifest, cli);
     const targets = new Map();
-    const suggest = (key, name, provider) => {
+    const suggest = (key, name, provider, locked = false) => {
         if (!key || !provider || provider.version === source.packages[key].version) return;
         if (name === primary || name.startsWith('@diplodoc/') || !owned.has(key)) return;
 
@@ -103,15 +170,16 @@ function alignmentTargets(before, source, cli, manifest, primary) {
         );
         const previous = targets.get(key);
         assert.ok(
-            !previous || isDeepStrictEqual(provider, previous),
+            !previous || isDeepStrictEqual(provider, previous.provider),
             `${key}: incompatible CLI pins`,
         );
-        targets.set(key, provider);
+        if (!previous || !locked) targets.set(key, {provider, locked});
     };
 
     for (const name of Object.keys(source.packages[''].dependencies || {})) {
+        const key = lookup(source, '', name);
         const provider = hostProvider(cli, name, manifest.dependencies?.[name]);
-        suggest(lookup(source, '', name), name, provider);
+        suggest(key, name, provider || lockedPatch(source, cli, name, key), !provider);
     }
 
     for (const parent of owned) {
@@ -137,7 +205,7 @@ function reconcileLock(before, source, cli, cliManifest, primary) {
         parent ? RUNTIME : [...RUNTIME, 'devDependencies'],
     );
 
-    for (const [key, provider] of targets) {
+    for (const [key, {provider, locked}] of targets) {
         const name = packageName(key);
         const old = source.packages[key];
         assert.ok(registryIdentity(name, old), `${key}: unsupported source package identity`);
@@ -155,8 +223,8 @@ function reconcileLock(before, source, cli, cliManifest, primary) {
             );
         }
 
-        // Registry metadata is frozen by the CLI lock. Expanding or changing a
-        // package's own dependency declarations requires a separately reviewed update.
+        // A locked patch proved all regular children above. Other metadata
+        // and all children of explicitly configured pins must stay unchanged.
         const metadata = ({
             version,
             resolved,
@@ -168,12 +236,17 @@ function reconcileLock(before, source, cli, cliManifest, primary) {
             ...rest
         }) => rest;
         assert.deepEqual(
-            metadata(old),
+            metadata(
+                locked && provider.dependencies
+                    ? {...old, dependencies: provider.dependencies}
+                    : old,
+            ),
             metadata(provider),
             `${key}: provider changes package metadata`,
         );
-        const {version, resolved, integrity} = provider;
+        const {version, resolved, integrity, dependencies} = provider;
         lock.packages[key] = {...old, version, resolved, integrity};
+        if (locked && dependencies) lock.packages[key].dependencies = dependencies;
         changes.push({key, name, from: old.version, to: version, edges});
     }
     assert.ok(
@@ -185,7 +258,8 @@ function reconcileLock(before, source, cli, cliManifest, primary) {
 
 module.exports = {
     MAX_EXTRA_DEPENDENCIES,
-    APP_RECONCILE_REPO,
+    BASELINE_PATCHES,
+    APP_RECONCILE_REPOS,
     APP_RECONCILE_AUTHOR,
     reconciliationSeed,
     reconciliationBranch,

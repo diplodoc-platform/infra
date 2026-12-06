@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const {runInNewContext} = require('node:vm');
 const yaml = require('js-yaml');
 const {automaticGroups} = require('../../scripts/candidate-train/automatic-groups');
@@ -12,6 +13,7 @@ const {
 const {
     openReconciliation,
     publishReconciliation,
+    continueMorning,
 } = require('../../scripts/candidate-train/reconcile');
 const {reviewTarget} = require('../../scripts/candidate-train/approve');
 const {readReconciledInput} = require('../../scripts/candidate-train/reconcile-source');
@@ -118,6 +120,103 @@ test('blocks a sixth additional package instead of truncating the group', () => 
         data.cli.packages[`node_modules/${name}`] = entry(name, '1.1.0');
     }
     assert.throws(() => align(data), /More than five/);
+});
+
+test('aligns the reviewed CLI parser patch only for the same owner and exact child tree', () => {
+    const owner = 'node_modules/@diplodoc/translation';
+    const parser = 'node_modules/fast-xml-parser';
+    const child = 'node_modules/strnum';
+    const dependencies = {'fast-xml-parser': '^4.1.3'};
+    const base = {
+        lockfileVersion: 3,
+        packages: {
+            '': {name: '@diplodoc/translation', version: '2.0.1', dependencies},
+            [parser]: entry('fast-xml-parser', '4.5.3', {dependencies: {strnum: '^1.1.1'}}),
+            [child]: entry('strnum', '1.1.2'),
+        },
+    };
+    const head = structuredClone(base);
+    const cli = {
+        lockfileVersion: 3,
+        packages: {
+            '': {dependencies: {'@diplodoc/translation': '^2.0.1'}},
+            [owner]: entry('translation', '2.0.1', {dependencies}),
+            [parser]: entry('fast-xml-parser', '4.5.7', {dependencies: {strnum: '^1.0.5'}}),
+            [child]: entry('strnum', '1.1.2'),
+        },
+    };
+    const compare = () => reconcileLock(base, head, cli, cli.packages[''], 'ts-dedent');
+    const result = compare();
+    assert.equal(result.changes.length, 1);
+    assert.deepEqual(result.lock.packages[parser], cli.packages[parser]);
+    assert.deepEqual(result.lock.packages[child], head.packages[child]);
+
+    cli.packages[owner].version = '2.1.0';
+    assert.equal(compare().changes.length, 0);
+    cli.packages[owner].version = '2.0.1';
+    cli.packages[child] = entry('strnum', '1.1.3');
+    assert.equal(compare().changes.length, 0);
+    cli.packages[child] = entry('strnum', '1.1.2');
+    head.packages[parser] = entry('fast-xml-parser', '4.5.4', {dependencies: {strnum: '^1.1.1'}});
+    assert.throws(compare, /already changed by the original PR/);
+});
+
+test('Morning records the reviewed replacement head and keeps its previous source lineage', async () => {
+    const {readRefreshReceipt} = require('../../scripts/candidate-train/refresh-receipt');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'morning-reconcile-'));
+    try {
+        const output = path.join(directory, 'output');
+        const env = {
+            GITHUB_OUTPUT: output,
+            GITHUB_SHA: 'b'.repeat(40),
+            GITHUB_REPOSITORY: 'diplodoc-platform/infra',
+            GITHUB_REF: 'refs/heads/master',
+            DEPENDENCY_TRAIN_INLINE_REFRESH: 'true',
+            DEPENDENCY_TRAIN_SELECTION_MODE: 'cohort',
+        };
+        const repo = 'translation';
+        const baseSha = 'c'.repeat(40);
+        const before = {repo, number: 10, sha, baseSha};
+        const receipt = {
+            toolSha: env.GITHUB_SHA,
+            cliSha: sha,
+            metapackageSha: 'd'.repeat(40),
+            dependency: {name: 'ts-dedent', version: '2.3.0'},
+            baseline: [],
+            previousSources: [before],
+            sources: [{...before, risk: 'medium', profile: 'toolchain'}],
+        };
+        const repository = {full_name: 'diplodoc-platform/translation'};
+        const head = 'e'.repeat(40);
+        const proposal = {...before, risk: 'medium', profile: 'toolchain'};
+        const prepared = {
+            number: 11,
+            state: 'open',
+            draft: false,
+            user: {login: 'diplodoc-app[bot]', id: 238451397},
+            base: {ref: 'master', sha: baseSha, repo: repository},
+            head: {ref: reconciliationBranch(10, sha), sha: head, repo: repository},
+        };
+        const opened = ['https://github.com/diplodoc-platform/translation/pull/11'];
+        const request = async (route) => {
+            assert.equal(route, '/repos/diplodoc-platform/translation/pulls/11');
+            return prepared;
+        };
+        await continueMorning(receipt, [proposal], opened, env, request);
+        const result = readRefreshReceipt({
+            ...env,
+            DEPENDENCY_TRAIN_REFRESH_RECEIPT: fs
+                .readFileSync(output, 'utf8')
+                .trim()
+                .slice('receipt='.length),
+        });
+        assert.deepEqual(result.previousSources, [before]);
+        assert.deepEqual(result.sources, [{...proposal, number: 11, sha: head}]);
+        prepared.head.ref = reconciliationBranch(10, head);
+        await assert.rejects(() => continueMorning(receipt, [proposal], opened, env, request));
+    } finally {
+        fs.rmSync(directory, {recursive: true, force: true});
+    }
 });
 
 test('automatic selection prefers a validated replacement while retaining the original during CI', () => {
