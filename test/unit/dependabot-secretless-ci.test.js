@@ -47,12 +47,6 @@ tests.push({
         ctx.github.event.pull_request.head.ref = 'codex/dependency-candidate-0123456789abcdef';
         assert.equal(evaluate(verify.if, ctx), true);
         assert.equal(evaluate(writer.if, ctx), false);
-        const gate = lock.jobs['package-lock-result'].steps[0].env.LOCK_RESULT;
-        assert.ok(
-            gate.includes(
-                "startsWith(github.event.pull_request.head.ref, 'codex/dependency-candidate-')",
-            ),
-        );
     },
 });
 
@@ -152,17 +146,28 @@ tests.push({
         assert.equal(gate.name, 'Update package-lock.json');
         assert.deepEqual(gate.needs, ['verify-dependabot-lock', 'update-package-lock']);
         assert.ok(gate.if.startsWith('always()'));
-        assert.ok(gate.steps[0].env.LOCK_RESULT.includes('github.event.pull_request.user.login'));
-        assert.ok(gate.steps[0].env.LOCK_RESULT.includes('needs.verify-dependabot-lock.result'));
-        assert.ok(gate.steps[0].run.includes('test "$LOCK_RESULT" = success'));
-        // The result job runs on Ubuntu. Windows hosts still verify the shell contract above.
+        const {env, run} = gate.steps[0];
+        assert.deepEqual(env, {
+            VERIFY_RESULT: '${{ needs.verify-dependabot-lock.result }}',
+            UPDATE_RESULT: '${{ needs.update-package-lock.result }}',
+        });
+        // The result job runs on Ubuntu. Windows hosts still verify the input contract.
         if (process.platform === 'win32') return;
-        for (const result of ['success', 'failure', 'cancelled', 'skipped', '']) {
-            const run = spawnSync('bash', ['-c', gate.steps[0].run], {
-                env: {LOCK_RESULT: result, GITHUB_STEP_SUMMARY: '/dev/null'},
-                encoding: 'utf8',
-            });
-            assert.equal(run.status, result === 'success' ? 0 : 1);
+        const results = ['success', 'failure', 'cancelled', 'skipped', ''];
+        for (const verify of results) {
+            for (const update of results) {
+                const result = spawnSync('bash', ['-c', run], {
+                    env: {
+                        VERIFY_RESULT: verify,
+                        UPDATE_RESULT: update,
+                        GITHUB_STEP_SUMMARY: '/dev/null',
+                    },
+                });
+                const valid = ['success:skipped', 'skipped:success'].includes(
+                    `${verify}:${update}`,
+                );
+                assert.equal(result.status, valid ? 0 : 1, `${verify}:${update}`);
+            }
         }
     },
 });

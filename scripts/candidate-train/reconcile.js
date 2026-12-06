@@ -17,12 +17,11 @@ const {
 const {approvalRepositories} = require('./approval-scope');
 const {planTrain, assess} = require('./plan');
 const {readPolicy} = require('./prepare-lock');
-const {assertPreparedCI} = require('./prepare-ci');
+const {assertPreparedCI, hasAppReconciliationCI} = require('./prepare-ci');
 const {BOT} = require('./prepare-policy');
 const {
     MAX_EXTRA_DEPENDENCIES,
     BASELINE_PATCHES,
-    APP_RECONCILE_REPOS,
     APP_RECONCILE_AUTHOR,
     reconciliationSeed,
     reconciliationBranch,
@@ -276,16 +275,23 @@ async function publishReconciliation(report, env, request = github) {
         env.DEPENDENCY_TRAIN_BOT_APPROVAL_REPOSITORIES,
         plan.graph,
     );
-    const appAuthorEnabled = (repo) => APP_RECONCILE_REPOS.has(repo) && approvedRepos.has(repo);
+    const publications = await Promise.all(
+        pending.map(async (item) => ({
+            item,
+            appAuthored:
+                approvedRepos.has(item.repo) &&
+                (await hasAppReconciliationCI(item.repo, item.baseSha, reader)),
+        })),
+    );
     let bot;
-    if (pending.some(({repo}) => !appAuthorEnabled(repo))) {
+    if (publications.some(({appAuthored}) => !appAuthored)) {
         bot = await botRequest('/user');
         assert.equal(bot.login, BOT);
         assert.ok(Number.isSafeInteger(bot.id) && bot.id > 0);
     }
 
     const opened = [];
-    for (const item of pending) {
+    for (const {item, appAuthored} of publications) {
         if (env.DEPENDENCY_TRAIN_INLINE_REFRESH === 'true') {
             for (const [repo, sha] of [
                 ['cli', plan.cli.sha],
@@ -299,7 +305,6 @@ async function publishReconciliation(report, env, request = github) {
                 );
             }
         }
-        const appAuthored = appAuthorEnabled(item.repo);
         opened.push(
             await openReconciliation(
                 item,

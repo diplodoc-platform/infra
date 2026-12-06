@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const {isDeepStrictEqual} = require('node:util');
-const {OWNER} = require('./common');
+const {OWNER, REPO} = require('./common');
 const {PACKAGE} = require('./cohort');
 const {lookup, sourceOwnedContexts} = require('./peer-policy');
 const {satisfiesStable} = require('./peer-range');
@@ -13,7 +13,6 @@ const STABLE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const BRANCH = /^codex\/dependency-group-reconcile-([1-9]\d*)-([a-f0-9]{40})$/;
 // Reviewed security-sensitive runtime patches eligible for frozen-lock alignment.
 const BASELINE_PATCHES = new Set(['fast-xml-parser']);
-const APP_RECONCILE_REPOS = new Set(['algolia-extension', 'translation']);
 const APP_RECONCILE_AUTHOR = 'diplodoc-app[bot]';
 const APP_RECONCILE_AUTHOR_ID = 238451397;
 
@@ -30,7 +29,8 @@ function reconciliationSeed(pr) {
     const appAuthored =
         pr.user?.login === APP_RECONCILE_AUTHOR &&
         pr.user?.id === APP_RECONCILE_AUTHOR_ID &&
-        APP_RECONCILE_REPOS.has(repo) &&
+        typeof repo === 'string' &&
+        REPO.test(repo) &&
         pr.base?.repo?.full_name === appRepository &&
         pr.head?.repo?.full_name === appRepository &&
         pr.base.ref === 'master';
@@ -259,7 +259,6 @@ function reconcileLock(before, source, cli, cliManifest, primary) {
 module.exports = {
     MAX_EXTRA_DEPENDENCIES,
     BASELINE_PATCHES,
-    APP_RECONCILE_REPOS,
     APP_RECONCILE_AUTHOR,
     reconciliationSeed,
     reconciliationBranch,

@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const {runInNewContext} = require('node:vm');
+const {spawnSync} = require('node:child_process');
 const yaml = require('js-yaml');
 const {automaticGroups} = require('../../scripts/candidate-train/automatic-groups');
 const {
@@ -304,8 +305,8 @@ test('revalidates a replacement against the original PR identity and exact lock 
     await assert.rejects(verify(), /Original Dependabot PR changed/);
 });
 
-test('App reconciliation uses the App to open an immutable PR in Algolia', async () => {
-    const repo = {name: 'algolia-extension', full_name: 'diplodoc-platform/algolia-extension'};
+test('App reconciliation can open an immutable PR outside the original pilot repositories', async () => {
+    const repo = {name: 'components', full_name: 'diplodoc-platform/components'};
     const item = {repo: repo.name, number: 10, sha, baseSha: 'b'.repeat(40), lock: {}, changes: []};
     const branch = reconciliationBranch(item.number, item.sha);
     const head = 'c'.repeat(40);
@@ -347,14 +348,14 @@ test('App reconciliation uses the App to open an immutable PR in Algolia', async
         app,
         app,
     );
-    assert.equal(url, 'https://github.com/diplodoc-platform/algolia-extension/pull/11');
+    assert.equal(url, 'https://github.com/diplodoc-platform/components/pull/11');
     assert.equal(writes.length, 4);
 });
 
-test('approval re-derives an Algolia App PR and rejects altered locks and other App identities', async () => {
+test('approval re-derives a prepared App PR and rejects altered locks and other App identities', async () => {
     const {host, cli, before, head} = fixture();
     const {lock} = reconcileLock(before, head, cli, host, 'primary');
-    const repo = {name: 'algolia-extension', full_name: 'diplodoc-platform/algolia-extension'};
+    const repo = {name: 'components', full_name: 'diplodoc-platform/components'};
     const base = {sha, ref: 'master', repo};
     const originalHead = 'b'.repeat(40);
     const revisedHead = 'c'.repeat(40);
@@ -412,7 +413,7 @@ test('approval re-derives an Algolia App PR and rejects altered locks and other 
                     {
                         path: '.github/workflows',
                         type: 'tree',
-                        sha: 'ace8f091ee94ac000b0186107ee7e6ac7451af1a',
+                        sha: '65c9be8dc55df8786d77c257d9d3a2e93d75a362',
                     },
                 ],
             };
@@ -459,52 +460,67 @@ test('approval re-derives an Algolia App PR and rejects altered locks and other 
     replacement.user.id = 1;
     await assert.rejects(review(), /trusted App reconciliation/);
     replacement.user.id = 238451397;
-    replacement.head.repo = {full_name: 'another/algolia-extension'};
+    replacement.head.repo = {full_name: 'another/components'};
     await assert.rejects(review(), /trusted App reconciliation/);
 });
 
-test('prepared lock CI trusts the Algolia App author only for same-repository reconcile branches', () => {
+test('immutable lock CI recognizes the App identity and rejects malformed reconciliation branches', () => {
     const workflow = yaml.load(
         fs.readFileSync(
             path.join(__dirname, '../../scaffolding/.github/workflows/package-lock.yml'),
             'utf8',
         ),
     );
-    const repo = 'diplodoc-platform/algolia-extension';
+    const verify = workflow.jobs['verify-dependabot-lock'];
+    const writer = workflow.jobs['update-package-lock'];
+    const branchCheck = verify.steps[0];
     const ref = reconciliationBranch(10, sha);
-    const check = workflow.jobs['verify-dependabot-lock'].if;
-    const regenerate = workflow.jobs['update-package-lock'].if;
-    const selectedResult = workflow.jobs['package-lock-result'].steps[0].env.LOCK_RESULT.slice(
-        3,
-        -2,
-    )
-        .replace('needs.verify-dependabot-lock', 'needs.verify')
-        .replace('needs.update-package-lock', 'needs.update');
+    const repo = 'diplodoc-platform/components';
     const scenarios = [
-        [repo, repo, ref, 238451397, true],
-        [repo, 'someone/algolia-extension', ref, 238451397, false],
-        [repo, repo, ref, 123, false],
-        [repo, repo, 'codex/dependency-group-' + 'a'.repeat(24), 238451397, false],
-        ['diplodoc-platform/components', 'diplodoc-platform/components', ref, 238451397, false],
+        [repo, repo, ref, 238451397, 'master', true],
+        [
+            'diplodoc-platform/translation',
+            'diplodoc-platform/translation',
+            ref,
+            238451397,
+            'master',
+            true,
+        ],
+        [repo, 'someone/components', ref, 238451397, 'master', false],
+        ['someone/components', 'someone/components', ref, 238451397, 'master', false],
+        [repo, repo, ref, 123, 'master', false],
+        [repo, repo, ref, 238451397, 'other', false],
+        [repo, repo, 'codex/dependency-group-' + 'a'.repeat(24), 238451397, 'master', false],
     ];
-    for (const [repository, headRepository, branch, id, expected] of scenarios) {
+    for (const [repository, headRepository, branch, id, base, expected] of scenarios) {
         const context = {
             github: {
                 actor: 'human-rerunning-checks',
                 repository,
+                repository_owner: repository.split('/')[0],
                 event: {
                     pull_request: {
                         user: {login: 'diplodoc-app[bot]', id},
                         head: {repo: {full_name: headRepository}, ref: branch},
+                        base: {repo: {full_name: repository}, ref: base},
+                        number: 11,
                     },
                 },
             },
             startsWith: (value, prefix) => value.startsWith(prefix),
-            needs: {verify: {result: 'success'}, update: {result: 'skipped'}},
         };
-        assert.equal(runInNewContext(check, context), expected);
-        assert.equal(runInNewContext(regenerate, context), false);
-        assert.equal(runInNewContext(selectedResult, context), expected ? 'success' : 'skipped');
+        assert.equal(runInNewContext(verify.if, context), expected);
+        assert.equal(runInNewContext(writer.if, context), false);
+        assert.equal(Boolean(reconciliationSeed(context.github.event.pull_request)), expected);
+    }
+
+    assert.equal(branchCheck.shell, 'bash');
+    assert.equal(branchCheck.env.HEAD_REF, '${{ github.event.pull_request.head.ref }}');
+    if (process.platform !== 'win32') {
+        for (const head of [ref, 'codex/dependency-group-reconcile-10-short', ref + '-suffix']) {
+            const run = spawnSync('bash', ['-c', branchCheck.run], {env: {HEAD_REF: head}});
+            assert.equal(run.status, head === ref ? 0 : 1);
+        }
     }
 });
 
