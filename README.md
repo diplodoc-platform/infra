@@ -64,10 +64,11 @@ Infrastructure updates follow a **push model**:
 1. Changes are made to scaffolding files in this repo
 2. `integration-test.yml` tests changes against 3 reference packages before merge
 3. On release, `distribute-infra.yml` creates PRs in all target repositories
-4. PRs stay open for manual review; auto-merge is disabled during stabilization
+4. GitHub auto-merges distribution PRs after required checks and approvals pass.
+   Repositories with `auto_merge: false` in `distribution.yml` use manual review.
 
 Scheduled dependency health, live auto-merge, mutating CI-gate synchronization,
-and tracking-issue publication are also disabled or dry-run by default during
+and tracking-issue publication are disabled or dry-run by default during
 stabilization. See [Dependency Automation Stabilization](docs/dependency-automation-stabilization.md)
 for the evidence and activation order required to enable them.
 
@@ -300,7 +301,7 @@ build({
 
 ```yaml
 defaults:
-  auto_merge: false # Manual review during stabilization
+  auto_merge: true # GitHub auto-merge for distribution PRs
   exclude: [] # Global exclusions (applied to all repos)
 
 repos:

@@ -68,7 +68,7 @@ Replaces the deprecated `@diplodoc/eslint-config`, `@diplodoc/prettier-config`, 
 The package supports two ways of distributing infrastructure to consumer packages:
 
 **Push model (primary, automated)**:
-When a new version of `@diplodoc/infra` is released, the `distribute-infra.yml` workflow automatically creates PRs in all target repositories with updated scaffolding files. During stabilization, all distribution PRs remain open for manual review.
+When a new version of `@diplodoc/infra` is released, the `distribute-infra.yml` workflow automatically creates PRs in all target repositories with updated scaffolding files. GitHub auto-merges those PRs after the required checks and reviews pass. Repositories can opt out in `distribution.yml`.
 
 **Manual model (for development/debugging)**:
 Developers can run `infra update` locally to apply scaffolding to their current package. This is useful for testing changes before release.
@@ -337,7 +337,7 @@ Centralized configuration file that lives in this repository. Defines:
 
 ```yaml
 defaults:
-  auto_merge: false # stabilization default — manual review
+  auto_merge: true # GitHub auto-merge for distribution PRs
   exclude: []
 
 repos:
@@ -555,7 +555,7 @@ npx @diplodoc/infra blacklist audit
 
 3. **Blacklist merge**: Central (`distribution.yml`) and local (`.infrarc.yml`) exclusions are merged. Expired entries (past `until` date) are automatically ignored.
 
-4. **Auto-merge**: Controlled per-repo in `distribution.yml`. During stabilization the global default is `auto_merge: false`; enabling it is a separate rollout decision after manual testpack and downstream-check validation.
+4. **Auto-merge**: Distribution auto-merge defaults to `true` in `distribution.yml`. Testpack uses an explicit `false` override.
 
    The complete list of intentionally disabled schedules and mutation gates,
    plus the evidence and activation order required to restore them, is recorded

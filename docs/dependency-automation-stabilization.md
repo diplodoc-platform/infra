@@ -34,7 +34,7 @@ repository override of `false` takes precedence over the organization value.
 | Dependency auto-merge audit | Manual dispatch, audit-only                 | Schedule, live merge, issue publication by default |
 | Dependency health audit     | Manual dispatch, `dry_run: true` by default | Weekday schedule, issue creation, owner assignment |
 | CI gate synchronization     | Manual dispatch, `dry_run: true` by default | Weekly schedule, ruleset create/update             |
-| Infrastructure distribution | Release/manual PR creation                  | Auto-approval and auto-merge (`auto_merge: false`) |
+| Infrastructure distribution | Release/manual PR creation and auto-merge   | Auto-approval and auto-merge for Testpack          |
 
 The stable GitHub release event still starts infrastructure distribution for
 all configured repositories. Do not publish the stable release until the
@@ -305,7 +305,9 @@ distribution, schedules, live merge, or CI-gate mutations.
    published GitHub release starts [Distribute Infrastructure](../.github/workflows/distribute-infra.yml).
    It waits for the exact version in npm and opens the consumer PRs. Use a manual
    dispatch with the exact published version and target for recovery or an
-   explicitly scoped rollout. Keep distribution auto-merge off by default.
+   explicitly scoped rollout. GitHub auto-merge uses rebase and waits for
+   required checks and reviews. Set `auto_merge: false` for a repository
+   requiring manual review. Testpack uses this override.
 4. Review the actual consumer diffs and lockfiles and check CI on each PR head.
    If a required check stays `Expected`, compare the effective ruleset and check
    contexts with the workflow triggers. Required jobs need a result even on a

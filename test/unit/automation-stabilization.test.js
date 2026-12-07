@@ -67,12 +67,9 @@ test('publishes required audit reports from the hidden status directory', () => 
     }
 });
 
-test('keeps every distribution target review-only by default', () => {
-    assert.strictEqual(distribution.defaults.auto_merge, false);
-
-    for (const [repo, config] of Object.entries(distribution.repos)) {
-        assert.notStrictEqual(config.auto_merge, true, `${repo} must not opt into auto-merge`);
-    }
+test('enables distribution auto-merge by default and keeps Testpack opt-out', () => {
+    assert.strictEqual(distribution.defaults.auto_merge, true);
+    assert.strictEqual(distribution.repos.testpack.auto_merge, false);
 });
 
 module.exports = {tests};
