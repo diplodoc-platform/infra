@@ -147,26 +147,24 @@ tests.push({
         assert.deepEqual(gate.needs, ['verify-dependabot-lock', 'update-package-lock']);
         assert.ok(gate.if.startsWith('always()'));
         const {env, run} = gate.steps[0];
-        assert.deepEqual(env, {
-            VERIFY_RESULT: '${{ needs.verify-dependabot-lock.result }}',
-            UPDATE_RESULT: '${{ needs.update-package-lock.result }}',
-        });
-        // The result job runs on Ubuntu. Windows hosts still verify the input contract.
-        if (process.platform === 'win32') return;
+        const expression = env.LOCK_RESULT.slice(3, -2)
+            .replaceAll('needs.verify-dependabot-lock.result', 'verify')
+            .replaceAll('needs.update-package-lock.result', 'update');
         const results = ['success', 'failure', 'cancelled', 'skipped', ''];
         for (const verify of results) {
             for (const update of results) {
-                const result = spawnSync('bash', ['-c', run], {
-                    env: {
-                        VERIFY_RESULT: verify,
-                        UPDATE_RESULT: update,
-                        GITHUB_STEP_SUMMARY: '/dev/null',
-                    },
-                });
                 const valid = ['success:skipped', 'skipped:success'].includes(
                     `${verify}:${update}`,
                 );
-                assert.equal(result.status, valid ? 0 : 1, `${verify}:${update}`);
+                const selection = runInNewContext(expression, {verify, update});
+                assert.equal(selection === 'success', valid, `${verify}:${update}`);
+                // The result job runs on Ubuntu. All hosts verify selection above.
+                if (process.platform !== 'win32') {
+                    const result = spawnSync('bash', ['-c', run], {
+                        env: {LOCK_RESULT: selection, GITHUB_STEP_SUMMARY: '/dev/null'},
+                    });
+                    assert.equal(result.status, valid ? 0 : 1, `${verify}:${update}`);
+                }
             }
         }
     },
