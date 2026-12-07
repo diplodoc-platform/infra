@@ -123,11 +123,9 @@ jobs:
     steps:
       - name: Require the applicable lockfile check to succeed
         env:
-          VERIFY_RESULT: ${{ needs.verify-dependabot-lock.result }}
-          UPDATE_RESULT: ${{ needs.update-package-lock.result }}
+          LOCK_RESULT: >-
+            ${{ (needs.verify-dependabot-lock.result == 'skipped' && needs.update-package-lock.result) ||
+            (needs.update-package-lock.result == 'skipped' && needs.verify-dependabot-lock.result) || 'invalid' }}
         run: |
-          echo "Lockfile checks (verify, update): $VERIFY_RESULT, $UPDATE_RESULT" >> "$GITHUB_STEP_SUMMARY"
-          case "$VERIFY_RESULT:$UPDATE_RESULT" in
-            success:skipped|skipped:success) exit 0 ;;
-            *) exit 1 ;;
-          esac
+          echo "Applicable lockfile check: $LOCK_RESULT" >> "$GITHUB_STEP_SUMMARY"
+          test "$LOCK_RESULT" = success
