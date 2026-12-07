@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.5.0](https://github.com/diplodoc-platform/infra/compare/v2.4.0...v2.5.0) (2026-12-07)
+
+
+### Features
+
+* **dependabot:** allow prepared PRs in Liquid and OpenAPI ([6e5a81c](https://github.com/diplodoc-platform/infra/commit/6e5a81ca213d4e00ed28a18e98d474a4d85209de))
+* **dependabot:** refresh one group from Morning ([11a4c7f](https://github.com/diplodoc-platform/infra/commit/11a4c7fb2a5b89a687eb29f2c518f1faa7d88e4d))
+* **dependabot:** support all repositories for verified approvals ([e6e0289](https://github.com/diplodoc-platform/infra/commit/e6e0289d36d45f07be2772536e62163783ce4944))
+
+
+### Bug Fixes
+
+* **ci:** preserve the lockfile result contract ([0ced3c5](https://github.com/diplodoc-platform/infra/commit/0ced3c5344fe349f0bcd1e80636761c171fabd53))
+* **ci:** reconsider bot approval after integration tests ([aebce33](https://github.com/diplodoc-platform/infra/commit/aebce33f54d1b8db662576a7b6aa29d40c67ee09))
+* **dependabot:** build ready groups when Refresh is skipped ([2f9c3b8](https://github.com/diplodoc-platform/infra/commit/2f9c3b8c861f0697239560665341873b237f3cf5))
+* **deps:** verify app reconciliation across consumer repositories ([aed9955](https://github.com/diplodoc-platform/infra/commit/aed99553c5890bbf81a270e0e28764f1f0e80f4c))
+* **distribution:** wait for the published npm tarball ([5701afb](https://github.com/diplodoc-platform/infra/commit/5701afb1c9455e7ced9a892722c336a81699e49a))
+* **train:** confirm the rebased PR head after a stale response ([bc35452](https://github.com/diplodoc-platform/infra/commit/bc3545293643e960771aebe9908ca248355e1beb))
+* **train:** handle prerelease bounds for stable peers ([c3b0c69](https://github.com/diplodoc-platform/infra/commit/c3b0c697c5058279f4594404f92b1be45103956b))
+* **train:** prepare stale cohorts and reconcile frozen runtime patches ([6e0f10f](https://github.com/diplodoc-platform/infra/commit/6e0f10f238025ec7098dcb7ba6774105b988e1d5))
+* **train:** scope source archives to the package build graph ([653187f](https://github.com/diplodoc-platform/infra/commit/653187f13e5291a4e855583a15679f6548739d83))
+
 ## [2.4.0](https://github.com/diplodoc-platform/infra/compare/v2.3.0...v2.4.0) (2026-11-26)
 
 
