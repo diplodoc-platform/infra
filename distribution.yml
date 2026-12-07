@@ -15,9 +15,7 @@
 #     until: "2026-07-01"                  # auto-expires after this date
 
 defaults:
-  # Keep distribution PRs review-only during stabilization. Enabling this is a
-  # separate rollout decision after testpack and downstream checks are proven.
-  auto_merge: false
+  auto_merge: true
   exclude: []
 
 # CI gate configuration (Ruleset A "master CI gate", see ADR-002).

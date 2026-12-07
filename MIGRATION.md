@@ -143,8 +143,7 @@ Workflow автоматически для каждой репы-потреби�
 
 ### Шаг 8. Замержить PR в потребителях
 
-Текущий default — `auto_merge: false`: каждый PR нужно просмотреть и замержить вручную.
-Не включайте `auto_merge: true` до завершения ручной стабилизации testpack и downstream-проверок.
+См. [текущие настройки автомержа дистрибуции](docs/dependency-automation-stabilization.md#stable-infra-distribution-checklist).
 
 > Все PR будут одинакового формата и создадутся параллельно (max 5 одновременно).
 
