@@ -8,6 +8,7 @@ const {OWNER, SHA, github, buildOrder, write} = require('./common');
 const {fetchCheckRuns, fetchRequiredChecks, deriveChecksGreen} = require('../auto-merge');
 const {groupRisk, riskWeight} = require('./risk');
 const {requireDeepProfile} = require('./deep-profile');
+const {verifyManualTestpack} = require('./manual-testpack');
 const {verifiedVerdict} = require('./verdict');
 const {authorizeControl, requireOperatorWrite} = require('./control-authorization');
 const {packageRegistrationsAt} = require('./metapackage');
@@ -76,7 +77,7 @@ async function baselineUnchanged(plan, request, registrationsBySha = new Map()) 
     }
 }
 
-async function verifyOpenSource(item, pr, request, token, evidence) {
+async function verifyOpenSource(item, pr, request, token, evidence, metapackageSha) {
     const prefix = `/repos/${OWNER}/${item.repo}`;
     assert.equal(pr.state, 'open');
     assert.equal(pr.draft, false);
@@ -88,10 +89,12 @@ async function verifyOpenSource(item, pr, request, token, evidence) {
         deriveChecksGreen(checks, required, item.sha, {allowUnboundPublisher: true}),
         `${item.repo}: required exact-head CI is not green`,
     );
-    await requireDeepProfile(item, checks, request);
+    if (item.manualTestpack) {
+        await verifyManualTestpack(item, pr, metapackageSha, item.manualTestpack, request);
+    } else await requireDeepProfile(item, checks, request);
 }
 
-async function sourceReady(item, request, token, evidence, operator) {
+async function sourceReady(item, request, token, evidence, operator, metapackageSha) {
     assert.ok(!['cli', 'vsc', 'infra'].includes(item.repo), 'Unsupported merge target');
     if (operator) await requireOperatorWrite(item.repo, operator, request);
     const prefix = `/repos/${OWNER}/${item.repo}`;
@@ -118,7 +121,7 @@ async function sourceReady(item, request, token, evidence, operator) {
             commit: pr.merge_commit_sha,
         };
     }
-    await verifyOpenSource(item, pr, request, token, evidence);
+    await verifyOpenSource(item, pr, request, token, evidence, metapackageSha);
     const review = await request('/graphql', {
         method: 'POST',
         body: {
@@ -225,6 +228,7 @@ async function mergeTrain(
                 evidenceToken,
                 evidence,
                 operator,
+                plan.metapackageSha,
             );
             report.sources.push(source);
         }
@@ -249,7 +253,14 @@ async function mergeTrain(
             );
             let target;
             for (const source of ordered) {
-                const ready = await sourceReady(source, request, evidenceToken, evidence, operator);
+                const ready = await sourceReady(
+                    source,
+                    request,
+                    evidenceToken,
+                    evidence,
+                    operator,
+                    plan.metapackageSha,
+                );
                 if (source.repo === item.repo) target = ready;
             }
             assert.ok(
@@ -301,10 +312,11 @@ async function inventory(env = process.env) {
     const repositories = [
         ...new Set([...verified.plan.selected.map((source) => source.repo), 'cli']),
     ];
-    const readers = [...new Set([...repositories, 'infra', 'diplodoc'])];
+    const readers = new Set([...repositories, 'infra', 'diplodoc']);
+    if (verified.plan.selected.some((source) => source.manualTestpack)) readers.add('testpack');
     fs.appendFileSync(
         env.GITHUB_OUTPUT,
-        `repositories=${repositories.join(',')}\nread-repositories=${readers.join(',')}\n`,
+        `repositories=${repositories.join(',')}\nread-repositories=${[...readers].join(',')}\n`,
     );
 }
 

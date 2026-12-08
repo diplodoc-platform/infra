@@ -73,6 +73,7 @@ jobs:
           private-key: ${{ secrets.INFRA_APP_PRIVATE_KEY }}
           owner: diplodoc-platform
           repositories: ${{ steps.inventory.outputs.read-repositories }}
+          permission-actions: read
           permission-contents: read
           permission-checks: read
           permission-pull-requests: read
@@ -119,6 +120,7 @@ jobs:
           private-key: ${{ secrets.INFRA_APP_PRIVATE_KEY }}
           owner: diplodoc-platform
           repositories: ${{ needs.preview.outputs.read-repositories }}
+          permission-actions: read
           permission-contents: read
           permission-checks: read
           permission-pull-requests: read

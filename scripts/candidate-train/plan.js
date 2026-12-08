@@ -244,6 +244,10 @@ async function planTrain(
         !env.DEPENDENCY_TRAIN_COHORT_DEPENDENCY?.trim(),
         'A shared dependency requires explicit cohort PRs',
     );
+    assert.ok(
+        !env.DEPENDENCY_TRAIN_TESTPACK_RUNS?.trim(),
+        'Testpack runs require an explicit manual cohort',
+    );
     const requested = allowlist(env.DEPENDENCY_TRAIN_REPOSITORIES);
     const prNumber = Number(env.DEPENDENCY_TRAIN_PR_NUMBER || 0);
     const waveNumber = Number(env.DEPENDENCY_TRAIN_WAVE || 1);

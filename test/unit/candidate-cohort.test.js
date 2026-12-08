@@ -78,6 +78,19 @@ test('scheduled runs cannot use cohorts or bypass manual source approval', async
     await assert.rejects(select(api, {...api.env, DEPENDENCY_TRAIN_WAVE: '2'}), /indivisible/);
 });
 
+test('Testpack runs cannot be supplied to automatic selection', async () => {
+    const api = fixture();
+    await assert.rejects(
+        select(api, {
+            ...api.env,
+            DEPENDENCY_TRAIN_COHORT_PRS: '',
+            DEPENDENCY_TRAIN_COHORT_DEPENDENCY: '',
+            DEPENDENCY_TRAIN_TESTPACK_RUNS: 'alpha#456',
+        }),
+        /Testpack runs require an explicit manual cohort/,
+    );
+});
+
 test('a shared dependency cohort cannot omit another registered direct consumer', async () => {
     const api = fixture();
     await assert.rejects(

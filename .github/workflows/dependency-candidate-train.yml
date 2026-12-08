@@ -19,6 +19,10 @@ on:
         description: 'Optional shared dependency; requires every supported direct consumer at one locked version'
         type: string
         default: ''
+      testpack_runs:
+        description: 'Optional Testpack run IDs for explicit non-Dependabot sources (repo#RUN,repo#RUN)'
+        type: string
+        default: ''
       risk_level:
         description: 'Automatic risk priority up to the organization ceiling, or one exact group risk'
         type: choice
@@ -67,6 +71,7 @@ env:
   DEPENDENCY_TRAIN_COHORT_PRS: ${{ github.event_name == 'workflow_dispatch' && inputs.cohort_prs || '' }}
   DEPENDENCY_TRAIN_COHORT_DEPENDENCY: ${{ github.event_name == 'workflow_dispatch' && inputs.cohort_dependency || '' }}
   DEPENDENCY_TRAIN_COHORT_TARGET: ${{ github.event_name == 'workflow_dispatch' && inputs.target || '' }}
+  DEPENDENCY_TRAIN_TESTPACK_RUNS: ${{ github.event_name == 'workflow_dispatch' && inputs.testpack_runs || '' }}
 
 jobs:
   discover:
