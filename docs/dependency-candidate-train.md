@@ -616,3 +616,18 @@ scheduled Refresh to prepare missing PRs, set
 and Morning switches. The new switch defaults to disabled. Morning admits
 prepared PRs only when its existing checks are green on their exact heads.
 Preparation grants no merge approval.
+
+### Align an unchanged consumer with the frozen CLI
+
+Before building, Morning compares unchanged consumer runtime locks with the frozen
+CLI. It proposes only non-major upgrades of direct registry dependencies when
+every incoming range permits the exact CLI provider, every CLI context agrees,
+and the rest of the runtime tree still passes the strict comparison. An engine
+change must preserve the consumer's declared Node range.
+
+The `dependency-baseline-alignment` artifact contains the exact lockfile proposals.
+From trusted infra master with preparation enabled, Morning can open one lock-only
+PR per affected repository after validating its reviewed CI and deep caller.
+These PRs are reviewed separately. The candidate build waits for their canonical
+lockfiles to reach master and for Update Submodules to refresh those inputs.
+A feature-branch dry run produces the plan and performs no writes.
