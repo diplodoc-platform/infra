@@ -24,6 +24,10 @@ on:
         type: choice
         options: [auto, low, medium, high, critical]
         default: auto
+      proposal_target:
+        description: 'Dry-run only: inspect one dependency at an exact version (package@version)'
+        type: string
+        default: ''
       dry_run:
         description: 'Selection only; false explicitly approves one preparation run'
         type: boolean
@@ -80,11 +84,37 @@ jobs:
           cache: ''
           run-install: 'false'
       - run: npm ci --ignore-scripts
+      - name: Require proposal targets to use automatic cohort dry-run
+        if: >-
+          inputs.proposal_target != '' &&
+          (github.event_name != 'workflow_dispatch' || inputs.dry_run != true ||
+           inputs.selection_mode != 'cohort' || inputs.cohort_prs != '' ||
+           inputs.cohort_dependency != '' || inputs.pr_number != 0)
+        run: |
+          echo 'proposal_target requires a dry-run in automatic cohort mode'
+          exit 1
       - name: Select immutable Dependabot candidates (data only)
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/candidate-train/plan.js
+      - name: Propose the minimum complete dependency group
+        if: >-
+          github.event_name == 'workflow_dispatch' && inputs.dry_run == true &&
+          inputs.selection_mode == 'cohort' && inputs.cohort_prs == '' && inputs.pr_number == 0
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPENDENCY_TRAIN_PROPOSAL_DRY_RUN: ${{ toJSON(inputs.dry_run) }}
+          DEPENDENCY_TRAIN_PROPOSAL_TARGET: ${{ inputs.proposal_target }}
+        run: node scripts/candidate-train/group-proposal.js
+      - uses: actions/upload-artifact@v4
+        if: >-
+          github.event_name == 'workflow_dispatch' && inputs.dry_run == true &&
+          inputs.selection_mode == 'cohort' && inputs.cohort_prs == '' && inputs.pr_number == 0
+        with:
+          name: dependency-group-proposal
+          path: dependency-group-proposal.json
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         id: inventory
         with:
