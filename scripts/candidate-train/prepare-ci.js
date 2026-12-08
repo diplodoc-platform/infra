@@ -9,16 +9,27 @@ const {OWNER, SHA} = require('./common');
 const WORKFLOW_TREES = require('../reviewed-workflow-trees.json');
 
 const lockWorkflowPath = '.github/workflows/package-lock.yml';
+const deepWorkflowPath = '.github/workflows/dependency-risk-assessment.yml';
 
-async function hasAppReconciliationCI(repo, sha, request) {
-    const tree = await assertPreparedCI(repo, sha, request);
-    const workflow = tree.find(({path}) => path === lockWorkflowPath);
-    const template = readFileSync(join(__dirname, '../../scaffolding', lockWorkflowPath));
+function hasWorkflow(tree, file) {
+    const workflow = tree?.find(({path}) => path === file);
+    const template = readFileSync(join(__dirname, '../../scaffolding', file));
     const blob = createHash('sha1')
         .update(`blob ${template.length}\0`)
         .update(template)
         .digest('hex');
     return workflow?.mode === '100644' && workflow.type === 'blob' && workflow.sha === blob;
+}
+
+async function hasAppReconciliationCI(repo, sha, request) {
+    return hasWorkflow(await assertPreparedCI(repo, sha, request), lockWorkflowPath);
+}
+
+function assertPreparedDeepCI(repo, tree) {
+    assert.ok(
+        hasWorkflow(tree, deepWorkflowPath),
+        `${repo}: distribute the reviewed deep verification caller first`,
+    );
 }
 
 async function assertPreparedCI(repo, sha, request) {
@@ -40,4 +51,4 @@ async function assertPreparedCI(repo, sha, request) {
     return tree.tree;
 }
 
-module.exports = {assertPreparedCI, hasAppReconciliationCI};
+module.exports = {assertPreparedCI, assertPreparedDeepCI, hasAppReconciliationCI};

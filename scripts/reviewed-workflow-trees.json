@@ -17,8 +17,10 @@
   ],
   "openapi-extension": [
     "68d6a687d5efbd0c0f2f940b7ae603297df345df",
-    "fdceeb352d5ec48e8a3c37b6b5f14224aa5b69f9"
+    "fdceeb352d5ec48e8a3c37b6b5f14224aa5b69f9",
+    "bad1e19a3e35420318f99598e774649564d39776"
   ],
+  "tabs-extension": ["e762d67e438b76c4df826e31f0ce1c628d71bc94"],
   "translation": [
     "68d6a687d5efbd0c0f2f940b7ae603297df345df",
     "fdceeb352d5ec48e8a3c37b6b5f14224aa5b69f9"
@@ -27,6 +29,7 @@
     "c722ab7b6f3c908cac6913a41a0f9cc98c7f66cb",
     "6fd6e36179e20c252ef7e60db388a7c234307ef7",
     "8614af0503fa4919a9ac2d5bd4f252cd30ef5ad6",
-    "5b379b1d362c23bf61912bc54b13b774d4fdf131"
+    "5b379b1d362c23bf61912bc54b13b774d4fdf131",
+    "2e91bcd803e01ed5252e7ccbdc1ac33d740d5912"
   ]
 }

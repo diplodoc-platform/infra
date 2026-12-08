@@ -9,7 +9,8 @@ const {setTimeout: delay} = require('node:timers/promises');
 const {OWNER, REPO, SHA, github, read, write} = require('./common');
 const {planTrain} = require('./plan');
 const {BOT, isPreparedSource} = require('./prepare-policy');
-const {assertPreparedCI} = require('./prepare-ci');
+const {assertPreparedCI, assertPreparedDeepCI} = require('./prepare-ci');
+const {needsDeepProfile} = require('./deep-profile');
 const {writeRefreshReceipt} = require('./refresh-receipt');
 const {preparationStatus, renderPreparationStatus} = require('./open-candidate');
 
@@ -120,7 +121,10 @@ async function readSource(request, source) {
 
     if (source.refreshTo) {
         assert.match(source.refreshTo, SHA);
-        if (source.prepared) await assertPreparedCI(source.repo, source.refreshTo, request);
+        if (source.prepared) {
+            const workflows = await assertPreparedCI(source.repo, source.refreshTo, request);
+            if (needsDeepProfile(source)) assertPreparedDeepCI(source.repo, workflows);
+        }
         assert.notEqual(source.refreshTo, source.baseSha);
         assert.ok(source.prepared || pr.head.ref.startsWith('dependabot/'));
         assert.equal(pr.commits, 1);
@@ -358,7 +362,13 @@ async function run(env) {
     }
     const {dependency, risk, sources} = plan.group;
     summary(`### Refresh ${dependency.name}@${dependency.version} (${risk})\n`);
-    for (const item of missing) summary(`- ${item.repo}: prepare missing lockfile update`);
+    if (plan.group.pinSeed) {
+        const {repo, number} = plan.group.pinSeed;
+        summary(
+            `- Version source: ${repo}#${number}. The pin will be replaced by a separately verified bot PR.`,
+        );
+    }
+    for (const item of missing) summary(`- ${item.repo}: prepare missing dependency update`);
     for (const item of sources) {
         summary(
             `- ${item.repo}#${item.number} @ \`${item.sha}\`: ${item.refreshTo ? 'needs rebase' : 'already current'}`,

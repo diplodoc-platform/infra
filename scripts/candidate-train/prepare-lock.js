@@ -7,7 +7,13 @@ const os = require('node:os');
 const path = require('node:path');
 const yaml = require('js-yaml');
 const {OWNER, fileAt, read, write} = require('./common');
-const {preparedBranch, preparationSection, validatePreparedLock, BOT} = require('./prepare-policy');
+const {
+    preparedBranch,
+    preparation,
+    validatePreparedLock,
+    assertUnregisteredPin,
+    BOT,
+} = require('./prepare-policy');
 const {assess} = require('./plan');
 
 function npm(directory, args, run = execFileSync) {
@@ -35,9 +41,31 @@ function npm(directory, args, run = execFileSync) {
     );
 }
 
-function validateProposal(location, group, manifest, oldLock, newLock, registry, maxRisk) {
+function validateProposal(
+    location,
+    group,
+    manifest,
+    oldLock,
+    newLock,
+    registry,
+    maxRisk,
+    proposal,
+) {
     const {repo, baseSha} = location;
-    validatePreparedLock(manifest, oldLock, newLock, group.dependency);
+    const updated = preparation(
+        manifest,
+        oldLock,
+        group.dependency,
+        Boolean(group.pinSeed),
+    ).manifest;
+    const manifestChanged = updated !== manifest;
+    if (manifestChanged) assertUnregisteredPin(repo, group.dependency.name, registry);
+    assert.deepEqual(
+        proposal,
+        manifestChanged ? updated : undefined,
+        'Unexpected prepared manifest',
+    );
+    validatePreparedLock(manifest, oldLock, newLock, group.dependency, updated);
     // Use the same review rules that Morning applies to the actual source PR.
     return assess(
         {
@@ -51,9 +79,12 @@ function validateProposal(location, group, manifest, oldLock, newLock, registry,
                 sha: baseSha,
             },
         },
-        [{filename: 'package-lock.json', status: 'modified'}],
+        [
+            {filename: 'package-lock.json', status: 'modified'},
+            ...(manifestChanged ? [{filename: 'package.json', status: 'modified'}] : []),
+        ],
         manifest,
-        manifest,
+        updated,
         oldLock,
         newLock,
         registry,
@@ -74,7 +105,7 @@ async function canonicalInputs(item, request) {
 
 function generateLock(manifestText, lockText, dependency, run = execFileSync) {
     const manifest = JSON.parse(manifestText);
-    const section = preparationSection(manifest, JSON.parse(lockText), dependency);
+    const {section} = preparation(manifest, JSON.parse(lockText), dependency);
     const flags = {
         dependencies: '--save-prod',
         devDependencies: '--save-dev',
@@ -107,17 +138,37 @@ async function prepareLocks(plan, maxRisk, request, generate = generateLock) {
     const registry = readPolicy();
     return group.missing.map((item, index) => {
         const [manifest, lock] = inputs[index];
-        const updated = generate(manifest, lock, group.dependency);
+        const before = JSON.parse(manifest);
+        const previousLock = JSON.parse(lock);
+        const desired = preparation(
+            before,
+            previousLock,
+            group.dependency,
+            Boolean(group.pinSeed),
+        ).manifest;
+        const proposal = desired === before ? undefined : desired;
+        if (proposal) assertUnregisteredPin(item.repo, group.dependency.name, registry);
+        const updated = generate(
+            proposal ? JSON.stringify(proposal, null, 2) + '\n' : manifest,
+            lock,
+            group.dependency,
+        );
         const assessment = validateProposal(
             item,
             group,
-            JSON.parse(manifest),
-            JSON.parse(lock),
+            before,
+            previousLock,
             updated,
             registry,
             maxRisk,
+            proposal,
         );
-        return {...item, lock: updated, risk: assessment.maxRisk};
+        return {
+            ...item,
+            ...(proposal ? {manifest: proposal} : {}),
+            lock: updated,
+            risk: assessment.maxRisk,
+        };
     });
 }
 

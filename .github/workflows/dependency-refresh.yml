@@ -14,7 +14,7 @@ on:
         type: string
         default: ''
       prepare_missing:
-        description: 'Allow preparing missing lockfile PRs for one group'
+        description: 'Allow preparing missing dependency PRs for one group'
         type: boolean
         default: false
       target:
@@ -143,7 +143,7 @@ jobs:
         run: node scripts/candidate-train/refresh.js apply
 
   publish-group:
-    name: Publish missing lockfile PRs
+    name: Publish missing dependency PRs
     needs: refresh
     if: >-
       needs.refresh.outputs.missing != '' &&

@@ -220,6 +220,68 @@ test('does not duplicate a pending update with the same dependency, even if CI i
     assert.match(plan.preparationBlocked[0].reason, /beta#2 already changes/);
 });
 
+test('an addressed red exact-pin seed supplies a target but never enters the candidate sources', async () => {
+    const api = apiFixture();
+    const seed = api.addPull('alpha', 7, {dependency: 'slugify', targetVersion: '1.0.1'});
+    installFixture(api, 'alpha', 'slugify', '1.0.0');
+    installFixture(api, 'beta', 'slugify', '1.0.0');
+    installFixture(api, 'gamma', 'slugify');
+    const before = api.graph.find(({repo}) => repo === 'alpha').manifest;
+    const after = {...before, devDependencies: {slugify: '1.0.1'}};
+    api.addFiles('alpha', seed.head.sha, {
+        'package.json': after,
+        'package-lock.json': {
+            lockfileVersion: 3,
+            packages: {
+                '': after,
+                'node_modules/slugify': {
+                    version: '1.0.1',
+                    resolved: 'https://registry.npmjs.org/slugify/-/slugify-1.0.1.tgz',
+                    integrity: `sha512-${Buffer.alloc(64).toString('base64')}`,
+                },
+            },
+        },
+    });
+
+    const settings = {...env, DEPENDENCY_TRAIN_MAX_RISK: 'high'};
+    const addressed = {prepareMissing: true, target: 'slugify@1.0.1'};
+    assert.equal((await select(api, settings, {prepareMissing: true})).group, null);
+    const result = await select(api, settings, addressed);
+    const {group} = result;
+    assert.ok(group, JSON.stringify(result));
+    assert.deepEqual(group.pinSeed, {
+        repo: 'alpha',
+        number: 7,
+        sha: seed.head.sha,
+        baseSha: seed.base.sha,
+    });
+    assert.deepEqual(group.sources, []);
+    assert.deepEqual(
+        group.missing.map(({repo}) => repo),
+        ['alpha', 'beta', 'gamma'],
+    );
+
+    const human = api.addPull('beta', 8, {dependency: 'slugify', targetVersion: '1.0.1'});
+    human.user.login = 'maintainer';
+    const blocked = await select(api, settings, addressed);
+    assert.equal(blocked.group, null);
+    assert.match(blocked.preparationBlocked[0].reason, /beta#8 already changes slugify/);
+});
+
+test('Morning with an exact target cannot select a different ready group', async () => {
+    const api = apiFixture();
+    api.addPull('alpha', 1);
+    const settings = {
+        ...env,
+        GITHUB_EVENT_NAME: 'workflow_dispatch',
+        DEPENDENCY_TRAIN_COHORT_TARGET: '@types/missing@1.1.0',
+    };
+    assert.equal((await select(api, settings, {refresh: false})).selected.length, 0);
+    settings.DEPENDENCY_TRAIN_COHORT_TARGET = '@types/example@1.1.0';
+    const plan = await select(api, settings, {refresh: false});
+    assert.deepEqual(plan.cohort.dependency, {name: '@types/example', version: '1.1.0'});
+});
+
 test('a stale PR touching an unrelated lock entry does not reserve an update from newer master', async () => {
     const name = 'example';
     const manifest = JSON.stringify({devDependencies: {example: '^1.0.0'}});
