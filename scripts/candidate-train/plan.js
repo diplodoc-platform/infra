@@ -203,6 +203,7 @@ async function planTrain(
         target = '',
         includeAlternatives = false,
         includeCurrent = false,
+        isEmptyRebase,
     } = {},
 ) {
     const refreshed = readRefreshReceipt(env);
@@ -423,29 +424,23 @@ async function planTrain(
                 });
             }
         }
-        const {
-            groups,
-            incomplete,
-            excluded: blockedGroups,
-        } = automaticGroups(graph, inventory, inputs, repos, baselines);
-        const eligibleGroups = risk.exact
-            ? groups.filter((group) => group.risk === risk.exact)
-            : groups;
-        automaticReport = {groups: eligibleGroups, excluded: blockedGroups, riskSelection: risk};
+        const rankGroups = (items) => automaticGroups(graph, items, inputs, repos, baselines);
+        const matchesRisk = (group) => !risk.exact || group.risk === risk.exact;
         if (refresh) {
             const matchesTarget = ({dependency}) =>
                 !target || target === `${dependency.name}@${dependency.version}`;
-            const sources = new Map(inventory.map((item) => [`${item.repo}#${item.number}`, item]));
+            const sourceKey = ({repo, number}) => `${repo}#${number}`;
+            const sources = new Map(inventory.map((item) => [sourceKey(item), item]));
             const describe = (group) => ({
                 dependency: group.dependency,
                 risk: group.risk,
-                sources: group.requests.map(({repo, number}) => {
+                sources: group.requests.map((request) => {
                     const {sha, baseSha, refreshTo, prepared, risk, profile} = sources.get(
-                        `${repo}#${number}`,
+                        sourceKey(request),
                     );
                     return {
-                        repo,
-                        number,
+                        repo: request.repo,
+                        number: request.number,
                         sha,
                         baseSha,
                         risk,
@@ -457,47 +452,84 @@ async function planTrain(
                 baseline: group.baseline || [],
                 ...(group.missing ? {missing: group.missing} : {}),
             });
-            const complete = eligibleGroups.filter(matchesTarget);
-            let group = includeCurrent
-                ? complete[0]
-                : complete.find(({requests}) =>
-                      requests.some(({repo, number}) => sources.get(`${repo}#${number}`).refreshTo),
-                  );
-            let preparationBlocked;
-            if (!group && prepareMissing && !complete.length) {
-                const active = new Set(
-                    [...openPulls.values()]
-                        .flat()
-                        .filter(isPreparedSource)
-                        .map((pr) => pr.head.ref),
+            const obsolete = [];
+            const inspected = new Set();
+
+            while (true) {
+                const {
+                    groups,
+                    incomplete,
+                    excluded: blockedGroups,
+                } = rankGroups([...sources.values()]);
+                const complete = groups.filter(
+                    (group) => matchesRisk(group) && matchesTarget(group),
                 );
-                const candidates = incomplete.filter(
-                    (item) => matchesTarget(item) && (!risk.exact || item.risk === risk.exact),
-                );
-                const waiting = candidates.filter(({dependency}) =>
-                    active.has(preparedBranch(dependency)),
-                );
-                const preparation = await findPreparation(
-                    !target && waiting.length ? waiting : candidates,
-                    graph,
-                    masters,
-                    openPulls,
-                    readSource,
-                    request,
-                );
-                group = preparation.group;
-                preparationBlocked = preparation.blocked;
+                let group = includeCurrent
+                    ? complete[0]
+                    : complete.find(({requests}) =>
+                          requests.some((item) => sources.get(sourceKey(item)).refreshTo),
+                      );
+                let preparationBlocked;
+                if (!group && prepareMissing && !complete.length) {
+                    const active = new Set(
+                        [...openPulls.values()]
+                            .flat()
+                            .filter(isPreparedSource)
+                            .map((pr) => pr.head.ref),
+                    );
+                    const candidates = incomplete.filter(
+                        (item) => matchesTarget(item) && matchesRisk(item),
+                    );
+                    const waiting = candidates.filter(({dependency}) =>
+                        active.has(preparedBranch(dependency)),
+                    );
+                    const preparation = await findPreparation(
+                        !target && waiting.length ? waiting : candidates,
+                        graph,
+                        masters,
+                        openPulls,
+                        readSource,
+                        request,
+                    );
+                    group = preparation.group;
+                    preparationBlocked = preparation.blocked;
+                }
+
+                const selected = group ? describe(group) : null;
+                let removed = false;
+                for (const source of isEmptyRebase ? selected?.sources || [] : []) {
+                    const key = sourceKey(source);
+                    if (!source.refreshTo || inspected.has(key)) continue;
+                    inspected.add(key);
+                    if (!(await isEmptyRebase(source))) continue;
+
+                    obsolete.push(source);
+                    sources.delete(key);
+                    if (openPulls.has(source.repo)) {
+                        openPulls.set(
+                            source.repo,
+                            openPulls.get(source.repo).filter((pr) => pr.number !== source.number),
+                        );
+                    }
+                    removed = true;
+                }
+                if (removed) continue;
+
+                return {
+                    toolSha: env.GITHUB_SHA,
+                    metapackageSha,
+                    ...(includeCurrent ? {cliSha: cli.sha} : {}),
+                    group: selected,
+                    ...(obsolete.length ? {obsolete} : {}),
+                    excluded,
+                    blockedGroups,
+                    ...(preparationBlocked ? {preparationBlocked} : {}),
+                };
             }
-            return {
-                toolSha: env.GITHUB_SHA,
-                metapackageSha,
-                ...(includeCurrent ? {cliSha: cli.sha} : {}),
-                group: group ? describe(group) : null,
-                excluded,
-                blockedGroups,
-                ...(preparationBlocked ? {preparationBlocked} : {}),
-            };
         }
+        const {groups, excluded: blockedGroups} = rankGroups(inventory);
+        const eligibleGroups = groups.filter(matchesRisk);
+        automaticReport = {groups: eligibleGroups, excluded: blockedGroups, riskSelection: risk};
         assert.ok(
             waveNumber <= Math.max(1, automaticReport.groups.length),
             'Group index is out of range',

@@ -50,11 +50,14 @@ function assertOnlyDependencyFiles(directory, base, tree) {
 }
 
 function prepareTree(directory, source) {
+    assert.match(source.repo, REPO);
+    for (const sha of [source.sha, source.baseSha, source.refreshTo]) assert.match(sha, SHA);
     const remote = `https://github.com/${OWNER}/${source.repo}.git`;
     git(directory, ['init', '--quiet', '--bare']);
     git(directory, ['fetch', '--quiet', '--no-tags', '--depth=2', remote, source.sha]);
     git(directory, ['fetch', '--quiet', '--no-tags', '--depth=1', remote, source.refreshTo]);
     assert.equal(git(directory, ['rev-parse', `${source.sha}^`]), source.baseSha);
+    assertOnlyDependencyFiles(directory, source.baseSha, source.sha);
     const author = git(directory, ['show', '-s', '--format=%an%n%ae', source.sha]);
 
     const tree = git(directory, [
@@ -65,6 +68,8 @@ function prepareTree(directory, source) {
         source.sha,
     ]);
     assert.match(tree, SHA);
+    if (tree === readTree(directory, source.refreshTo)) return null;
+
     assertOnlyDependencyFiles(directory, source.refreshTo, tree);
     return async (sha) => {
         for (let attempt = 1; ; attempt++) {
@@ -168,6 +173,68 @@ async function readRebasedHead(source, id, request, sleep) {
     );
 }
 
+async function checkBaseline(plan, request) {
+    const metapackage = await request(`/repos/${OWNER}/diplodoc/branches/master`);
+    assert.equal(metapackage.commit.sha, plan.metapackageSha, 'Metapackage advanced');
+    if (plan.cliSha) {
+        const cli = await request(`/repos/${OWNER}/cli/branches/master`);
+        assert.equal(cli.commit.sha, plan.cliSha, 'CLI advanced');
+    }
+    for (const item of plan.group ? plan.group.baseline : []) {
+        assert.match(item.repo, REPO);
+        assert.match(item.sha, SHA);
+        const head = await request(`/repos/${OWNER}/${item.repo}/branches/master`);
+        assert.equal(head.commit.sha, item.sha, `${item.repo}: baseline consumer advanced`);
+    }
+}
+
+async function inTemporaryDirectory(run) {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dependency-refresh-'));
+    try {
+        return await run(directory);
+    } finally {
+        fs.rmSync(directory, {recursive: true, force: true});
+    }
+}
+
+async function closeObsoleteSources(plan, request, prepare = prepareTree, report = () => {}) {
+    assert.equal((await request('/user')).login, BOT);
+    assert.ok(Array.isArray(plan.obsolete) && plan.obsolete.length);
+    await checkBaseline(plan, request);
+
+    const proved = [];
+    for (const source of plan.obsolete) {
+        assert.match(source.refreshTo, SHA);
+        const id = await readSource(request, source);
+        const verification = await inTemporaryDirectory((directory) => prepare(directory, source));
+        assert.equal(verification, null, `${source.repo}#${source.number}: rebase is not empty`);
+        proved.push({source, id});
+    }
+    assert.equal(new Set(proved.map(({id}) => id)).size, proved.length);
+
+    for (const {source, id} of proved) {
+        const route = `/repos/${OWNER}/${source.repo}/pulls/${source.number}`;
+        await checkBaseline(plan, request);
+        assert.equal(await readSource(request, source), id);
+        // GitHub has no expected-head input when closing a pull request.
+        const closed = await request(route, {method: 'PATCH', body: {state: 'closed'}});
+        assert.equal(closed.node_id, id);
+        assert.equal(closed.number, source.number);
+        assert.equal(closed.state, 'closed');
+        assert.equal(closed.merged, false);
+        assert.equal(
+            closed.head.sha,
+            source.sha,
+            `${source.repo}#${source.number}: head changed during close`,
+        );
+        report(
+            source,
+            source.sha,
+            `Closed without merging: rebasing onto \`${source.refreshTo}\` is empty`,
+        );
+    }
+}
+
 async function applyRefresh(
     plan,
     request,
@@ -176,40 +243,26 @@ async function applyRefresh(
     sleep = delay,
 ) {
     if (!plan.group) return [];
-    assert.equal((await request('/user')).login, 'diplodoc-bot');
-    const {sources, baseline} = plan.group;
+    assert.equal((await request('/user')).login, BOT);
+    const {sources} = plan.group;
     assert.ok(sources.length && sources.length <= 40);
     assert.equal(new Set(sources.map((item) => item.repo)).size, sources.length);
-    const checkBaseline = async () => {
-        const metapackage = await request(`/repos/${OWNER}/diplodoc/branches/master`);
-        assert.equal(metapackage.commit.sha, plan.metapackageSha, 'Metapackage advanced');
-        if (plan.cliSha) {
-            const cli = await request(`/repos/${OWNER}/cli/branches/master`);
-            assert.equal(cli.commit.sha, plan.cliSha, 'CLI advanced');
-        }
-        for (const item of baseline) {
-            assert.match(item.repo, REPO);
-            assert.match(item.sha, SHA);
-            const head = await request(`/repos/${OWNER}/${item.repo}/branches/master`);
-            assert.equal(head.commit.sha, item.sha, `${item.repo}: baseline consumer advanced`);
-        }
-    };
 
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dependency-refresh-'));
-    try {
+    return inTemporaryDirectory(async (directory) => {
         const refreshed = new Map(sources.map((source) => [source.repo, source]));
         const pending = [];
-        await checkBaseline();
+        await checkBaseline(plan, request);
         for (const [index, source] of sources.entries()) {
             const id = await readSource(request, source);
             if (!source.refreshTo) continue;
 
             const repoDirectory = fs.mkdtempSync(path.join(directory, `${index}-`));
             const verify = prepare(repoDirectory, source);
+            assert.ok(verify, `${source.repo}#${source.number}: rebase is empty; rerun Refresh`);
             pending.push({source, id, verify});
         }
         for (const {source, id, verify} of pending) {
-            await checkBaseline();
+            await checkBaseline(plan, request);
             assert.equal(await readSource(request, source), id);
             const result = await request('/graphql', {
                 method: 'POST',
@@ -238,30 +291,39 @@ async function applyRefresh(
             report(source, head, 'Verified identical update; CI pending');
         }
         return [...refreshed.values()];
-    } finally {
-        fs.rmSync(directory, {recursive: true, force: true});
-    }
+    });
 }
 
 async function run(env) {
     const file = 'dependency-refresh-plan.json';
     const summary = (line) => fs.appendFileSync(env.GITHUB_STEP_SUMMARY, line + '\n');
-    if (process.argv[2] === 'apply') {
+    const command = process.argv[2];
+    if (command === 'apply' || command === 'close') {
         assert.equal(env.GITHUB_REPOSITORY, `${OWNER}/infra`);
         assert.equal(env.GITHUB_REF, 'refs/heads/master');
         const plan = read(file);
         assert.equal(plan.toolSha, env.GITHUB_SHA);
 
-        const sources = await applyRefresh(
-            plan,
-            (route, options) => github(route, {...options, token: env.TRAIN_REFRESH_TOKEN}),
-            prepareTree,
-            (item, sha, result) => summary(`- ${item.repo}#${item.number} @ \`${sha}\`: ${result}`),
-        );
+        const request = (route, options) =>
+            github(route, {...options, token: env.TRAIN_REFRESH_TOKEN});
+        const report = (item, sha, result) =>
+            summary(
+                `- [${item.repo}#${item.number}](https://github.com/${OWNER}/${item.repo}/pull/${item.number}) @ \`${sha}\`: ${result}`,
+            );
+        if (command === 'close') {
+            await closeObsoleteSources(plan, request, prepareTree, report);
+            return;
+        }
+
+        const sources = await applyRefresh(plan, request, prepareTree, report);
         writeRefreshReceipt(plan, sources, env);
         return;
     }
-    const plan = await planTrain(env, undefined, undefined, refreshOptions(env));
+    const plan = await planTrain(env, undefined, undefined, {
+        ...refreshOptions(env),
+        isEmptyRebase: (source) =>
+            inTemporaryDirectory((directory) => prepareTree(directory, source) === null),
+    });
     let blocked = false;
     if (plan.cliSha && plan.group) {
         const status = await preparationStatus({
@@ -280,8 +342,14 @@ async function run(env) {
     const missing = plan.group?.missing || [];
     fs.appendFileSync(
         env.GITHUB_OUTPUT,
-        `found=${Boolean(plan.group)}\nmissing=${missing.map(({repo}) => repo).join(',')}\nblocked=${blocked}\n`,
+        `found=${Boolean(plan.group)}\nmissing=${missing.map(({repo}) => repo).join(',')}\nblocked=${blocked}\n` +
+            `obsolete=${!blocked && Boolean(plan.obsolete?.length)}\n`,
     );
+    for (const source of plan.obsolete || []) {
+        summary(
+            `- ${source.repo}#${source.number}: empty rebase onto \`${source.refreshTo}\`, eligible for closure`,
+        );
+    }
     if (!plan.group) {
         summary('No eligible group selected. See the plan artifact for exclusions.');
         for (const {dependency, reason} of plan.preparationBlocked || [])
@@ -314,4 +382,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = {applyRefresh, refreshOptions};
+module.exports = {applyRefresh, closeObsoleteSources, refreshOptions};
