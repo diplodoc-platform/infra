@@ -107,6 +107,14 @@ jobs:
           DEPENDENCY_TRAIN_REFRESH_TARGET: ${{ inputs.from_morning && inputs.morning_target || inputs.target }}
           DEPENDENCY_TRAIN_INLINE_REFRESH: ${{ inputs.from_morning == true }}
         run: node scripts/candidate-train/refresh.js
+      - name: Close PRs with a verified empty rebase
+        if: >-
+          steps.plan.outputs.obsolete == 'true' &&
+          github.ref == 'refs/heads/master' &&
+          (inputs.from_morning == true || github.event_name == 'schedule' || inputs.dry_run == false)
+        env:
+          TRAIN_REFRESH_TOKEN: ${{ secrets.INFRA_APPROVER_PAT }}
+        run: node scripts/candidate-train/refresh.js close
       - name: Generate and validate locks without write credentials
         if: steps.plan.outputs.missing != ''
         env:

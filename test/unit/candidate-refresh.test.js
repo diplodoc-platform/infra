@@ -4,7 +4,7 @@ const {apiFixture} = require('../helpers/candidate-api');
 const {planTrain} = require('../../scripts/candidate-train/plan');
 const {assertNoCompetingPull} = require('../../scripts/candidate-train/prepare-plan');
 const {preparedBranch} = require('../../scripts/candidate-train/prepare-policy');
-const {applyRefresh} = require('../../scripts/candidate-train/refresh');
+const {applyRefresh, closeObsoleteSources} = require('../../scripts/candidate-train/refresh');
 
 const tests = [];
 const test = (name, fn) => tests.push({name, fn});
@@ -85,6 +85,52 @@ test('refresh selects stale PRs only in a complete group and Morning still requi
     stale.rebaseable = true;
     stale.commits = 2;
     assert.equal((await plan()).group, null);
+});
+
+test('Refresh drops the first group when its only source would rebase empty', async () => {
+    const api = apiFixture();
+    const obsolete = api.addPull('alpha', 1, {stale: true});
+    api.addPull('beta', 2, {stale: true, dependency: '@types/other'});
+    assert.equal((await select(api)).group.dependency.name, '@types/example');
+
+    const inspected = [];
+    const result = await select(api, env, {
+        isEmptyRebase: async (source) => {
+            inspected.push(source.repo);
+            return source.sha === obsolete.head.sha;
+        },
+    });
+    assert.deepEqual(inspected, ['alpha', 'beta']);
+    assert.deepEqual(
+        result.obsolete.map(({number, sha}) => ({number, sha})),
+        [{number: 1, sha: obsolete.head.sha}],
+    );
+    assert.equal(result.group.dependency.name, '@types/other');
+    assert.deepEqual(
+        result.group.sources.map(({repo}) => repo),
+        ['beta'],
+    );
+
+    const targeted = await select(api, env, {
+        includeCurrent: true,
+        target: '@types/example@1.1.0',
+        isEmptyRebase: async (source) => source.sha === obsolete.head.sha,
+    });
+    assert.equal(targeted.group, null);
+    assert.deepEqual(targeted.obsolete, result.obsolete);
+});
+
+test('Refresh rechecks cohort completeness after dropping an empty source', async () => {
+    const api = apiFixture();
+    api.addPull('alpha', 1, {stale: true});
+    api.addPull('beta', 2, {stale: true});
+    const result = await select(api, env, {
+        isEmptyRebase: async ({repo}) => repo === 'alpha',
+    });
+
+    assert.equal(result.obsolete.length, 1);
+    assert.equal(result.group, null);
+    assert.match(result.blockedGroups[0].reason, /Missing or ambiguous eligible PRs: alpha/);
 });
 
 function installFixture(api, repo, name, range = '^1.0.0') {
@@ -291,6 +337,74 @@ test('preflights the complete group and verifies each stale source after the exa
     );
     assert.deepEqual(f.writes, ['alpha', 'gamma']);
     assert.deepEqual(f.verified, f.writes);
+});
+
+test('closes only the PR proved empty without rebasing it or touching its branch', async () => {
+    const f = applicationFixture();
+    const plan = {...f.plan, group: null, obsolete: [f.first]};
+    const route = `/repos/${namespace}/alpha/pulls/1`;
+    const reports = [];
+    let closed = false;
+    const request = async (target, options) => {
+        if (!options) return f.request(target);
+        assert.equal(target, route);
+        assert.deepEqual(options, {method: 'PATCH', body: {state: 'closed'}});
+        assert.equal(closed, false);
+        closed = true;
+        return {...(await f.request(route)), state: 'closed', merged: false};
+    };
+
+    await closeObsoleteSources(
+        plan,
+        request,
+        (_directory, source) => {
+            assert.deepEqual(source, f.first);
+            return null;
+        },
+        (...entry) => reports.push(entry),
+    );
+    assert.equal(closed, true);
+    assert.equal(reports[0][1], f.first.sha);
+    assert.match(reports[0][2], /Closed without merging/);
+    assert.deepEqual(f.writes, []);
+});
+
+test('refuses closure if the tree is nonempty or the head or master changed after proof', async () => {
+    for (const change of ['nonempty', 'head', 'master']) {
+        const f = applicationFixture();
+        const plan = {...f.plan, obsolete: [f.first]};
+        let proved = false;
+        const request = async (route, options) => {
+            assert.equal(options, undefined, 'Refusing must leave all PRs untouched');
+            const response = await f.request(route);
+            if (proved && change === 'head' && route.endsWith('/alpha/pulls/1')) {
+                response.head.sha = sha('8');
+            }
+            return response;
+        };
+        const prepare = () => {
+            proved = true;
+            if (change === 'master') f.masters.set('alpha', sha('8'));
+            return change === 'nonempty' ? () => {} : null;
+        };
+
+        await assert.rejects(closeObsoleteSources(plan, request, prepare), {
+            message: new RegExp(
+                {nonempty: 'rebase is not empty', head: 'head advanced', master: 'master advanced'}[
+                    change
+                ],
+            ),
+        });
+    }
+});
+
+test('a PR planned for rebase that now has an empty patch fails before any rebase', async () => {
+    const f = applicationFixture();
+    await assert.rejects(
+        applyRefresh(f.plan, f.request, () => null),
+        /rebase is empty; rerun Refresh/,
+    );
+    assert.deepEqual(f.writes, []);
 });
 
 test('confirms a stale mutation response by reading the PR before verifying the new head', async () => {

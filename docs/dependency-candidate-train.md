@@ -445,6 +445,13 @@ or changed refs stop the group; further writes also stop on a failed proof.
 GitHub may create an unsigned rebased commit, so effective branch rulesets that
 require signed commits block the group before any write.
 
+If replaying an eligible source onto the exact current master yields the
+identical Git tree, Refresh records it as obsolete and recomputes the group.
+It can use an already-updated baseline consumer or proceed to the next eligible
+group within the requested scope. The dry run lists these PRs. A live run
+rechecks their refs and tree proof before closing them without merging or
+deleting branches. Only the final eligible group proceeds to preparation.
+
 The next Morning independently checks source policy and required checks on the
 new heads. Refresh never treats old CI as evidence for the new commits. If the
 report says no eligible group, inspect the exclusions in `dependency-refresh-plan`
