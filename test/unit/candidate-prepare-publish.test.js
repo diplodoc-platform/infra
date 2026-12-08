@@ -42,7 +42,11 @@ function fixture() {
         };
         return {...item, lock};
     });
-    const plan = {toolSha: sha('a'), metapackageSha: sha('b'), group: {dependency, missing}};
+    const plan = {
+        toolSha: sha('a'),
+        metapackageSha: sha('b'),
+        group: {dependency, sources: [], missing},
+    };
     const env = {
         GITHUB_REPOSITORY: 'diplodoc-platform/infra',
         GITHUB_REF: 'refs/heads/master',
@@ -91,13 +95,13 @@ function fixture() {
         return api.request(route);
     };
 
-    async function run() {
+    async function run(refresh) {
         const cwd = process.cwd();
         process.chdir(root);
         try {
             return await publishPreparation(plan, locks, env, request, {
                 canonicalPlan: () => plan,
-                refresh: () => [],
+                ...(refresh ? {refresh} : {}),
                 checkCI: (repo) => assert.ok(reviewedCI.has(repo), 'CI has not been reviewed'),
                 report: (message) => reports.push(message),
             });
@@ -125,7 +129,7 @@ test('validates every missing lock and its reviewed workflows before the first w
     assert.deepEqual(nonMaster.writes, []);
 });
 
-test('publishes only the missing lockfiles for the selected group in its source repositories', async () => {
+test('publishes a group made entirely of new PRs without attempting a rebase', async () => {
     const f = fixture();
     const sources = await f.run();
     assert.deepEqual(
@@ -152,6 +156,22 @@ test('publishes only the missing lockfiles for the selected group in its source 
         assert.equal(pr.body.head, branch);
     }
     assert.equal(f.reports.length, 2);
+});
+
+test('refreshes existing sources before publishing and returns every group member', async () => {
+    const f = fixture();
+    const existing = {repo: 'gamma', number: 8, sha: sha('f'), baseSha: sha('a')};
+    f.plan.group.sources.push(existing);
+    const sources = await f.run(async (plan) => {
+        assert.deepEqual(plan.group.sources, [existing]);
+        assert.deepEqual(f.writes, []);
+        return [existing];
+    });
+    assert.deepEqual(
+        sources.map(({repo}) => repo),
+        ['gamma', 'alpha', 'beta'],
+    );
+    assert.deepEqual(sources[0], existing);
 });
 
 test('repository workflow changes fail before prepared CI can run', async () => {

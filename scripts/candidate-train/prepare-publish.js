@@ -164,9 +164,11 @@ async function publishPreparation(plan, locks, env, request = github, hooks = {}
     assert.equal(bot.login, BOT);
     assert.ok(Number.isSafeInteger(bot.id) && bot.id > 0);
     const report = hooks.report || (() => {});
-    const sources = await refresh(canonical, botRequest, undefined, (item, sha, result) =>
-        report(`${item.repo}#${item.number} @ ${sha}: ${result}`),
-    );
+    const sources = group.sources.length
+        ? await refresh(canonical, botRequest, undefined, (item, sha, result) =>
+              report(`${item.repo}#${item.number} @ ${sha}: ${result}`),
+          )
+        : [];
     for (const [index, item] of locks.entries()) {
         const source = await publishLock(item, group, bot, reader, appRequest, botRequest);
         const {maxRisk: risk, verificationProfile: profile} = assessments[index];
