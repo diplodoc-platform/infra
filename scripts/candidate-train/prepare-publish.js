@@ -31,7 +31,33 @@ async function publishLock(item, {dependency, pinSeed}, bot, request, appRequest
         request,
         pinSeed,
     );
+    return writePreparedPull(
+        item,
+        {
+            branch,
+            title: `chore(deps): align ${dependency.name} at ${dependency.version}`,
+            body:
+                'This change completes a coordinated dependency group. Morning checks this exact head and the other group members before any candidate build.' +
+                (pinSeed
+                    ? `\n\nDependabot source: ${OWNER}/${pinSeed.repo}#${pinSeed.number}.`
+                    : ''),
+        },
+        bot,
+        request,
+        appRequest,
+        botRequest,
+    );
+}
 
+async function writePreparedPull(
+    item,
+    {branch, title, body},
+    bot,
+    request,
+    appRequest,
+    botRequest,
+) {
+    const prefix = `/repos/${OWNER}/${item.repo}`;
     // Never recreate deliberately closed PRs for this target.
     const previous = await pages(
         `${prefix}/pulls?state=all&head=${OWNER}:${encodeURIComponent(branch)}`,
@@ -64,7 +90,6 @@ async function publishLock(item, {dependency, pinSeed}, bot, request, appRequest
         },
     });
     assert.match(tree.sha, SHA);
-    const title = `chore(deps): align ${dependency.name} at ${dependency.version}`;
     const commit = await appRequest(`${prefix}/git/commits`, {
         method: 'POST',
         body: {
@@ -102,14 +127,11 @@ async function publishLock(item, {dependency, pinSeed}, bot, request, appRequest
             base: 'master',
             draft: false,
             title,
-            body:
-                'This change completes a coordinated dependency group. Morning checks this exact head and the other group members before any candidate build.' +
-                (pinSeed
-                    ? `\n\nDependabot source: ${OWNER}/${pinSeed.repo}#${pinSeed.number}.`
-                    : ''),
+            body,
         },
     });
     assert.ok(isPreparedSource(pr));
+    assert.equal(pr.head.ref, branch);
     assert.equal(pr.head.sha, head);
     assert.equal(pr.head.repo?.full_name, `${OWNER}/${item.repo}`);
     assert.equal(pr.base.sha, item.baseSha);
@@ -190,4 +212,4 @@ if (require.main === module) {
         });
 }
 
-module.exports = {publishPreparation};
+module.exports = {publishPreparation, writePreparedPull};

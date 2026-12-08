@@ -166,6 +166,8 @@ jobs:
       attempts: ${{ steps.open-candidate.outputs.replacing == 'true' && '1' || steps.plan.outputs.attempts }}
       plan-artifact: ${{ steps.plan-artifact.outputs.artifact-id }}
       preparation-available: ${{ steps.open-candidate.outputs.available }}
+      baseline-repositories: ${{ steps.baseline.outputs.repositories }}
+      baseline-artifact: ${{ steps.baseline-artifact.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -188,6 +190,22 @@ jobs:
           DEPENDENCY_TRAIN_REFRESH_RECEIPT: ${{ needs.refresh.outputs.receipt }}
           DEPENDENCY_TRAIN_REFRESH_REQUIRED: ${{ needs.refresh.result == 'success' }}
         run: node scripts/candidate-train/plan.js resume
+      - name: Plan canonical lockfile alignment
+        if: steps.plan.outputs.selected != '0'
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPENDENCY_TRAIN_MAX_RISK: ${{ inputs.risk_level && inputs.risk_level != 'auto' && inputs.risk_level || vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}
+        run: node scripts/candidate-train/baseline-alignment.js
+      - uses: actions/upload-artifact@v4
+        id: baseline-artifact
+        if: steps.baseline.outputs.repositories != ''
+        with:
+          name: dependency-baseline-alignment
+          path: |
+            train-plan.json
+            dependency-baseline-alignment.json
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         id: plan-artifact
         with:
@@ -220,6 +238,7 @@ jobs:
       !cancelled() && needs.select.result == 'success' &&
       needs.select.outputs.selected != '0' &&
       needs.select.outputs['preparation-available'] == 'true' &&
+      needs.select.outputs['baseline-repositories'] == '' &&
       ((github.event_name == 'workflow_dispatch' && toJSON(inputs.dry_run) == 'false') ||
       (github.event_name == 'schedule' && vars.DEPENDENCY_CANDIDATE_TRAIN_ENABLED == 'true'))
     uses: ./.github/workflows/dependency-candidate-build.yml
@@ -227,6 +246,49 @@ jobs:
       plan-artifact: ${{ needs.select.outputs.plan-artifact }}
       group-offset: '0'
       allow-fallback: ${{ needs.select.outputs.attempts > 1 }}
+
+  publish-baseline-alignment:
+    needs: select
+    if: >-
+      github.repository == 'diplodoc-platform/infra' && github.ref == 'refs/heads/master' &&
+      needs.select.outputs['baseline-repositories'] != '' &&
+      needs.select.outputs['preparation-available'] == 'true' &&
+      !inputs.cohort_prs &&
+      vars.DEPENDENCY_TRAIN_PREPARE_MISSING_ENABLED == 'true' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.selection_mode == 'cohort' && inputs.dry_run == false) ||
+       (github.event_name == 'schedule' && vars.DEPENDENCY_CANDIDATE_TRAIN_ENABLED == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: diplodoc-platform/setup-node-action@v1
+        with:
+          node-version: ${{ vars.NODE_VERSION || '24' }}
+          cache: ''
+          run-install: 'false'
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ needs.select.outputs['baseline-artifact'] }}
+      - uses: actions/create-github-app-token@v3
+        id: app
+        with:
+          app-id: ${{ secrets.INFRA_APP_ID }}
+          private-key: ${{ secrets.INFRA_APP_PRIVATE_KEY }}
+          owner: diplodoc-platform
+          repositories: ${{ needs.select.outputs['baseline-repositories'] }}
+          permission-contents: write
+      - name: Open separately reviewable baseline alignment PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRAIN_REFRESH_TOKEN: ${{ secrets.INFRA_APPROVER_PAT }}
+          TRAIN_GROUP_APP_TOKEN: ${{ steps.app.outputs.token }}
+          DEPENDENCY_BASELINE_REPOSITORIES: ${{ needs.select.outputs['baseline-repositories'] }}
+          DEPENDENCY_TRAIN_MAX_RISK: ${{ inputs.risk_level && inputs.risk_level != 'auto' && inputs.risk_level || vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}
+        run: node scripts/candidate-train/baseline-alignment.js publish
 
   build-second:
     needs: [select, build]

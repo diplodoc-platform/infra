@@ -3,6 +3,7 @@ const {
     assertDependencyDelta,
     assertSourceBaselines,
 } = require('../../scripts/candidate-train/dependency-delta');
+const {alignConsumerLocks} = require('../../scripts/candidate-train/baseline-alignment');
 
 const tests = [];
 const test = (name, fn) => tests.push({name, fn});
@@ -346,6 +347,92 @@ test('canonical consumer drift is rejected before a candidate install is needed'
         () => assertSourceBaselines(data.plan, data.baseline, data.locks),
         /Unselected consumer consumer.*js-yaml/,
     );
+});
+
+function baselineFixture() {
+    const data = fixture();
+    const consumer = data.plan.graph[1];
+    const lock = data.locks.get('consumer');
+    consumer.manifest.engines = {node: '>=24'};
+    for (const [name, before, after] of [
+        ['xml-formatter', '3.6.7', '3.7.1'],
+        ['yaml', '2.9.0', '2.9.1'],
+    ]) {
+        const key = `node_modules/${name}`;
+        const range = `^${before}`;
+        consumer.manifest.dependencies[name] = range;
+        lock.packages[''].dependencies[name] = range;
+        data.baseline.packages[`node_modules/${CONSUMER}`].dependencies[name] = range;
+        lock.packages[key] = {
+            ...metadata(name, before),
+            resolved: `https://registry.npmjs.org/${name}/-/${name}-${before}.tgz`,
+            integrity: `sha512-${Buffer.alloc(64, 1).toString('base64')}`,
+        };
+        data.baseline.packages[key] = {
+            ...metadata(name, after),
+            resolved: `https://registry.npmjs.org/${name}/-/${name}-${after}.tgz`,
+            integrity: `sha512-${Buffer.alloc(64, 2).toString('base64')}`,
+        };
+    }
+    lock.packages['node_modules/xml-formatter'].engines = {node: '>=16'};
+    data.baseline.packages['node_modules/xml-formatter'].engines = {node: '>=20'};
+    return data;
+}
+
+test('baseline alignment plans all compatible drifts and leaves the original source unchanged', () => {
+    const {plan, baseline, locks} = baselineFixture();
+    const before = structuredClone(locks.get('consumer'));
+    const [proposal] = alignConsumerLocks(plan, baseline, locks, {registry: [], maxRisk: 'high'});
+    assert.equal(proposal.repo, 'consumer');
+    assert.deepEqual(proposal.changes, [
+        {name: 'xml-formatter', from: '3.6.7', to: '3.7.1'},
+        {name: 'yaml', from: '2.9.0', to: '2.9.1'},
+    ]);
+    assert.deepEqual(proposal.lock.packages['node_modules/xml-formatter'].engines, {node: '>=20'});
+    assert.deepEqual(locks.get('consumer'), before);
+    assert.deepEqual(proposal.lock.packages[''], before.packages['']);
+    assert.equal(
+        assertSourceBaselines(plan, baseline, new Map(locks).set('consumer', proposal.lock), true),
+        true,
+    );
+});
+
+test('baseline alignment rejects unsupported engines, range changes, and dependency-tree drift', () => {
+    const cases = [
+        [
+            ({plan}) => {
+                plan.graph[1].manifest.engines.node = '>=18';
+            },
+            /consumer's supported Node range/,
+        ],
+        [
+            ({plan, baseline, locks}) => {
+                plan.graph[1].manifest.dependencies['xml-formatter'] = '3.6.7';
+                baseline.packages[`node_modules/${CONSUMER}`].dependencies['xml-formatter'] =
+                    '3.6.7';
+                locks.get('consumer').packages[''].dependencies['xml-formatter'] = '3.6.7';
+            },
+            /incoming range excludes/,
+        ],
+        [
+            ({baseline}) => {
+                baseline.packages['node_modules/xml-formatter'].dependencies = {stable: '^1.0.0'};
+            },
+            /provider metadata or dependencies differ/,
+        ],
+    ];
+    for (const [change, error] of cases) {
+        const data = baselineFixture();
+        change(data);
+        assert.throws(
+            () =>
+                alignConsumerLocks(data.plan, data.baseline, data.locks, {
+                    registry: [],
+                    maxRisk: 'high',
+                }),
+            error,
+        );
+    }
 });
 
 test('dependency delta rejects unrelated changes in CLI development dependencies', () => {
