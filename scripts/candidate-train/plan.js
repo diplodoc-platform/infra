@@ -40,7 +40,7 @@ const {planCohort} = require('./cohort-plan');
 const {changedInput, automaticGroups} = require('./automatic-groups');
 const {declares} = require('./cohort');
 const {riskSelection, groupRisk, assertRiskAllowed} = require('./risk');
-const {requireDeepProfile} = require('./deep-profile');
+const {requireDeepProfile, canRefreshBaselineMismatch} = require('./deep-profile');
 const {DEEP_PROFILES} = require('../dependency-verification-profiles');
 const {isPreparedSource, preparedBranch, validatePreparedLock} = require('./prepare-policy');
 const {findPreparation} = require('./prepare-plan');
@@ -357,8 +357,9 @@ async function planTrain(
                     );
                     inputs.set(`${repo}#${pr.number}`, input);
                 }
+                const workspacePackage = graph.find((node) => node.repo === repo);
                 assert.equal(
-                    graph.find((node) => node.repo === repo).manifest.version,
+                    workspacePackage.manifest.version,
                     proposedBase.version,
                     'Update metapackage submodules before this pilot',
                 );
@@ -397,7 +398,17 @@ async function planTrain(
                     profile: assessment.verificationProfile,
                     createdAt: new Date(pr.created_at).toISOString(),
                 };
-                await requireDeepProfile(item, checks, request);
+                try {
+                    await requireDeepProfile(item, checks, request);
+                } catch (error) {
+                    if (
+                        !stale ||
+                        pr.user.login !== 'dependabot[bot]' ||
+                        workspacePackage.sha !== item.refreshTo ||
+                        !(await canRefreshBaselineMismatch(item, metapackageSha, checks, request))
+                    )
+                        throw error;
+                }
                 inventory.push(item);
             } catch (error) {
                 excluded.push({repo, number: pr.number, reason: error.message.slice(0, 400)});

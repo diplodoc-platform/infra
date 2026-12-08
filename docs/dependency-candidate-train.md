@@ -452,6 +452,13 @@ group within the requested scope. The dry run lists these PRs. A live run
 rechecks their refs and tree proof before closing them without merging or
 deleting branches. Only the final eligible group proceeds to preparation.
 
+For an otherwise eligible stale Dependabot source, Refresh can also use
+Testpack's verified baseline mismatch to prepare the group. The finding must
+match the exact source, old base, target, metapackage, profile and workflow
+attempt. Testpack must have stopped before executing either build. A comparison
+failure or missing evidence alone never authorizes this recovery. The source
+still needs green checks and a new successful deep comparison after the rebase.
+
 The next Morning independently checks source policy and required checks on the
 new heads. Refresh never treats old CI as evidence for the new commits. If the
 report says no eligible group, inspect the exclusions in `dependency-refresh-plan`

@@ -1,10 +1,17 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const {createHash} = require('node:crypto');
+const {pages, SHA} = require('./common');
 const {DEEP_PROFILES} = require('../dependency-verification-profiles');
 
 const COMPARISON = 'Run Selected Deep Profile / Trusted comparison (never executes package code)';
 const ACTIONS_APP = 15368;
+const PREPARE = 'Run Selected Deep Profile / Resolve immutable inputs (no package code)';
+const PRODUCERS = [
+    'Run Selected Deep Profile / Build reference on an isolated runner',
+    'Run Selected Deep Profile / Build candidate on an isolated runner',
+];
 const WORKFLOWS = [
     '.github/workflows/dependency-deep-verification.yml',
     '.github/workflows/dependency-risk-assessment.yml',
@@ -24,13 +31,13 @@ function deepProfileRun(item, checks) {
         .sort((a, b) => b.id - a.id)[0];
 }
 
-async function requireDeepProfile(item, checks, request) {
-    if (!needsDeepProfile(item)) return;
+function requiredComparison(item) {
+    return `${item.repo}#${item.number}: required ${item.profile} comparison is not green on the exact head`;
+}
 
+async function verifiedRun(item, check, request) {
     const prefix = `/repos/diplodoc-platform/${item.repo}/actions/runs/`;
-    const check = deepProfileRun(item, checks);
-    const failure = `${item.repo}#${item.number}: required ${item.profile} comparison is not green on the exact head`;
-    assert.ok(check?.status === 'completed' && check.conclusion === 'success', failure);
+    const failure = requiredComparison(item);
     const detailsPrefix = `https://github.com/diplodoc-platform/${item.repo}/actions/runs/`;
     assert.ok(check.details_url?.startsWith(detailsPrefix), failure);
     const match = /^(\d+)\/job\/\d+$/.exec(check.details_url.slice(detailsPrefix.length));
@@ -52,6 +59,16 @@ async function requireDeepProfile(item, checks, request) {
         failure,
     );
 
+    return {prefix, id, run};
+}
+
+async function requireDeepProfile(item, checks, request) {
+    if (!needsDeepProfile(item)) return;
+
+    const check = deepProfileRun(item, checks);
+    const failure = requiredComparison(item);
+    assert.ok(check?.status === 'completed' && check.conclusion === 'success', failure);
+    const {prefix, id, run} = await verifiedRun(item, check, request);
     const name = `dependency-comparison-${id}-${run.run_attempt}-${item.repo}-${item.sha}-${item.profile}`;
     const result = await request(`${prefix}${id}/artifacts?name=${encodeURIComponent(name)}`);
     assert.ok(
@@ -60,4 +77,68 @@ async function requireDeepProfile(item, checks, request) {
     );
 }
 
-module.exports = {requireDeepProfile, needsDeepProfile, deepProfileRun};
+function baselineMismatchName(item, run, metapackageSha) {
+    const identity = [
+        item.repo,
+        item.number,
+        item.profile,
+        item.sha,
+        item.baseSha,
+        item.refreshTo,
+        metapackageSha,
+    ];
+    const digest = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+    return `dependency-baseline-mismatch-${run.id}-${run.run_attempt}-${digest}`;
+}
+
+// This verdict authorizes only a refresh. It is never successful comparison evidence.
+async function canRefreshBaselineMismatch(item, metapackageSha, checks, request) {
+    if (
+        !needsDeepProfile(item) ||
+        !SHA.test(item.refreshTo || '') ||
+        item.baseSha === item.refreshTo
+    )
+        return false;
+
+    const check = deepProfileRun(item, checks);
+    if (check?.status !== 'completed' || check.conclusion !== 'failure') return false;
+    const {prefix, id, run} = await verifiedRun(item, check, request);
+    if (run.status !== 'completed' || run.conclusion !== 'failure') return false;
+
+    const artifactName = baselineMismatchName(item, run, metapackageSha);
+    const result = await request(
+        `${prefix}${id}/artifacts?name=${encodeURIComponent(artifactName)}`,
+    );
+    if (result.artifacts?.length !== 1) return false;
+    const [artifact] = result.artifacts;
+    if (artifact.name !== artifactName || artifact.expired !== false) return false;
+
+    const stages = await pages(`${prefix}${id}/attempts/${run.run_attempt}/jobs`, async (route) => {
+        const response = await request(route);
+        return response.jobs;
+    });
+    const exactStep = (job, name, conclusion) =>
+        job.steps.filter((step) => step.name === name).length === 1 &&
+        job.steps.some(
+            (step) =>
+                step.name === name && step.status === 'completed' && step.conclusion === conclusion,
+        );
+    const prepare = stages.filter((job) => job.name === PREPARE);
+    return (
+        prepare.length === 1 &&
+        prepare[0].head_sha === item.sha &&
+        prepare[0].conclusion === 'failure' &&
+        Array.isArray(prepare[0].steps) &&
+        exactStep(prepare[0], 'Resolve package metadata and verify candidate SHA', 'success') &&
+        exactStep(prepare[0], 'Upload verified baseline mismatch', 'success') &&
+        exactStep(prepare[0], 'Stop for verified baseline mismatch', 'failure') &&
+        PRODUCERS.every((name) =>
+            stages.some(
+                (job) =>
+                    job.name === name && job.head_sha === item.sha && job.conclusion === 'skipped',
+            ),
+        )
+    );
+}
+
+module.exports = {requireDeepProfile, needsDeepProfile, deepProfileRun, canRefreshBaselineMismatch};
