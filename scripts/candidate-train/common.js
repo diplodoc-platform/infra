@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const {createHash} = require('node:crypto');
 const {buildEdges} = require('./model');
 const {MAX_COHORT_SIZE, cohortIdentity, validateCohort} = require('./cohort');
+const {DEEP_PROFILES} = require('../dependency-verification-profiles');
 
 const OWNER = 'diplodoc-platform';
 const MAX_GROUP_ATTEMPTS = 3;
@@ -68,6 +69,16 @@ function validatePlan(plan) {
     for (const item of plan.selected) {
         assert.ok(Number.isSafeInteger(item.number) && item.number > 0);
         assert.match(item.baseSha, SHA);
+        if (item.manualTestpack !== undefined) {
+            const {id, attempt} = item.manualTestpack;
+            assert.ok(
+                plan.schema === 2 && item.risk !== 'low' && DEEP_PROFILES.includes(item.profile),
+            );
+            assert.ok(
+                Number.isSafeInteger(id) && id > 0 && Number.isSafeInteger(attempt) && attempt > 0,
+            );
+            assert.deepEqual(item.manualTestpack, {id, attempt});
+        }
         assert.deepEqual(
             plan.graph.find((node) => node.repo === item.repo),
             {repo: item.repo, sha: item.sha, manifest: item.manifest},

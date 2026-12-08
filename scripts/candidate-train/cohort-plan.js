@@ -9,6 +9,7 @@ const {repositoryTargets} = require('./waves');
 const {deriveChecksGreen} = require('../auto-merge');
 const {groupRisk} = require('./risk');
 const {requireDeepProfile} = require('./deep-profile');
+const {parseManualTestpackRuns, verifyManualTestpack} = require('./manual-testpack');
 const {MAX_EXTRA_DEPENDENCIES, reconciliationSeed} = require('./reconcile-lock');
 const {readReconciledInput} = require('./reconcile-source');
 
@@ -39,6 +40,11 @@ async function planCohort(
         'A cohort is indivisible, not a wave number',
     );
     const requests = parseCohort(env.DEPENDENCY_TRAIN_COHORT_PRS);
+    assert.ok(
+        !automatic || !env.DEPENDENCY_TRAIN_TESTPACK_RUNS?.trim(),
+        'Testpack runs require an explicit manual cohort',
+    );
+    const testpackRuns = parseManualTestpackRuns(env.DEPENDENCY_TRAIN_TESTPACK_RUNS, requests);
     const dependency = (env.DEPENDENCY_TRAIN_COHORT_DEPENDENCY || '').trim();
     if (dependency) assert.match(dependency, PACKAGE);
     assert.match(env.GITHUB_SHA, SHA);
@@ -130,7 +136,16 @@ async function planCohort(
             risk: assessment.maxRisk,
             profile: assessment.verificationProfile,
         };
-        await requireDeepProfile(item, checks, request);
+        const runId = testpackRuns.get(repo);
+        if (runId) {
+            item.manualTestpack = await verifyManualTestpack(
+                item,
+                pr,
+                metapackageSha,
+                {id: runId},
+                request,
+            );
+        } else await requireDeepProfile(item, checks, request);
         selected.push(item);
     }
     if (risk.exact)

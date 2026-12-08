@@ -212,6 +212,14 @@ same-repository, dependency-only patch/minor updates within the selected risk
 policy, with green checks on their exact heads and current master bases. A failure rejects the whole
 group instead of silently dropping a member. No source branches are merged.
 
+For a non-Dependabot source that requires a deep profile, run **Dependency Deep Verification**
+on Testpack `master` with the repository, exact PR head, PR number and required profile.
+Supply its run ID in Morning's `testpack_runs`, for example `tabs-extension#123456`.
+Morning verifies the workflow revision registered in the frozen metapackage, the trusted
+comparison job for that PR, its base and profile, and the unexpired comparison artifact.
+Preview and Merge candidates recheck the same attempt. Rerun all Testpack jobs and
+rebuild the candidate if a source, baseline or accepted attempt changes.
+
 Set `cohort_dependency` when updating one dependency across packages. Every
 registered direct consumer must be present, except the existing direct CLI/VSC
 exclusions, and every canonical source lock must resolve one exact stable
