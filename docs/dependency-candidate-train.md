@@ -532,6 +532,23 @@ separate, explicit action. A group requiring changes to an unselected
 canonical source, a deep profile unavailable to the prepared source, or an
 unreviewed CI workflow needs a separate review.
 
+### Inspect a blocked group without preparing it
+
+In the Morning workflow, keep `dry_run: true`, select `cohort` mode and set
+`proposal_target` to an exact update such as `slugify@1.6.9`. Leave the manual
+PR-list inputs empty and choose a risk ceiling that permits the seed. With an
+empty target, the dry run uses the selected group or the first incomplete group
+already identified by the planner. The proposal is advisory and can inspect a
+verified Dependabot diff before its CI is green.
+
+The Summary and the separate `dependency-group-proposal` artifact list current
+master locks, reusable PRs, lockfile-only work and exact pins that would need
+manifest review. They show CLI and VSC separately. If a consumer is already
+ahead, propose the lowest compatible version evidenced by a current lock or a
+matching Dependabot diff in the same major. A major mismatch, incompatible
+range or out-of-scope update remains a blocker. The report is read-only.
+Preparation, publishing and merge still use their existing exact-evidence gates.
+
 ### Prepare missing source PRs
 
 If Morning already has a complete eligible group, Refresh leaves it ready for
