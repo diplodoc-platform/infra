@@ -96,11 +96,19 @@ function contexts(lock, additionalEdges = new Map()) {
 function compare(expectedLock, expectedRoot, actualLock, actualRoot, options) {
     const seen = new Set();
     let count = 0;
-    const fail = (trail, reason) => {
-        throw new CandidateResolutionMismatch(
+    const fail = (trail, reason, identities) => {
+        const error = new CandidateResolutionMismatch(
             `${options.label}: ${trail}: ${reason}. Refresh the CLI baseline explicitly; ` +
                 'unrelated dependency changes are not part of this train',
         );
+        if (options.baselineRepo && identities)
+            error.baselineMismatch = {
+                repo: options.baselineRepo,
+                context: expectedRoot,
+                trail,
+                ...identities,
+            };
+        throw error;
     };
 
     function compareIdentity(before, after, location) {
@@ -113,6 +121,7 @@ function compare(expectedLock, expectedRoot, actualLock, actualRoot, options) {
             fail(
                 location,
                 `resolution changed [${changed.join(', ')}] (${before.version} -> ${after.version})`,
+                {cli: beforeIdentity, source: afterIdentity},
             );
     }
 
@@ -362,6 +371,7 @@ function sourceContext(plan, baselineLock, sourceLocks, freezePeers = false) {
                 ...settings,
                 cutArchives: true,
                 label: `Unselected consumer ${archive.repo}`,
+                baselineRepo: archive.repo,
                 peerDeclarationsOnly: freezePeers,
             });
         }

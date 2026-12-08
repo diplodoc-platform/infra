@@ -264,4 +264,6 @@ module.exports = {
     reconciliationBranch,
     reconcileLock,
     packageName,
+    registryIdentity,
+    declaredEdges,
 };

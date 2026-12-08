@@ -536,6 +536,7 @@ test('manual preparation does not require enabling scheduled execution', () => {
         'refresh',
         'select',
         'build',
+        'publish-baseline-alignment',
         'build-second',
         'build-third',
         'publish',
@@ -565,7 +566,11 @@ test('manual preparation does not require enabling scheduled execution', () => {
                 needs: {
                     select: {
                         result: 'success',
-                        outputs: {selected: '1', 'preparation-available': 'true'},
+                        outputs: {
+                            selected: '1',
+                            'preparation-available': 'true',
+                            'baseline-repositories': '',
+                        },
                     },
                 },
                 cancelled: () => false,
@@ -583,7 +588,11 @@ test('manual preparation does not require enabling scheduled execution', () => {
                 needs: {
                     select: {
                         result: 'success',
-                        outputs: {selected: '1', 'preparation-available': available},
+                        outputs: {
+                            selected: '1',
+                            'preparation-available': available,
+                            'baseline-repositories': '',
+                        },
                     },
                 },
                 cancelled: () => false,
@@ -605,7 +614,10 @@ test('Morning builds a ready group even when the optional Refresh is skipped', (
             'utf8',
         ),
     );
-    const ready = {result: 'success', outputs: {selected: '1', 'preparation-available': 'true'}};
+    const ready = {
+        result: 'success',
+        outputs: {selected: '1', 'preparation-available': 'true', 'baseline-repositories': ''},
+    };
     const selected = (refresh) =>
         runInNewContext(jobs.select.if, {
             needs: {discover: {result: 'success'}, refresh: {result: refresh}},
@@ -629,6 +641,50 @@ test('Morning builds a ready group even when the optional Refresh is skipped', (
         assert.equal(build(result), false);
     }
     assert.equal(build('success', true), false);
+});
+
+test('baseline drift reserves writes for live automatic master runs and blocks the CLI build', () => {
+    const {jobs} = yaml.load(
+        fs.readFileSync(
+            path.join(root, '.github/workflows/dependency-candidate-train.yml'),
+            'utf8',
+        ),
+    );
+    const context = {
+        needs: {
+            select: {
+                result: 'success',
+                outputs: {
+                    selected: '1',
+                    'preparation-available': 'true',
+                    'baseline-repositories': 'translation',
+                },
+            },
+        },
+        inputs: {dry_run: false, cohort_prs: '', selection_mode: 'cohort'},
+        github: {
+            repository: 'diplodoc-platform/infra',
+            ref: 'refs/heads/master',
+            event_name: 'workflow_dispatch',
+        },
+        vars: {DEPENDENCY_TRAIN_PREPARE_MISSING_ENABLED: 'true'},
+        cancelled: () => false,
+        toJSON: JSON.stringify,
+    };
+    const expression = jobs['publish-baseline-alignment'].if;
+    assert.equal(runInNewContext(expression, context), true);
+    assert.equal(runInNewContext(jobs.build.if, context), false);
+    assert.equal(
+        runInNewContext(expression, {...context, inputs: {...context.inputs, dry_run: true}}),
+        false,
+    );
+    assert.equal(
+        runInNewContext(expression, {
+            ...context,
+            github: {...context.github, ref: 'refs/heads/topic'},
+        }),
+        false,
+    );
 });
 
 test('Morning advances only after a reported dependency mismatch and publishes at most one payload', () => {

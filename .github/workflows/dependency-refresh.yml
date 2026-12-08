@@ -230,7 +230,7 @@ jobs:
           DEPENDENCY_TRAIN_INLINE_REFRESH: ${{ inputs.from_morning == true }}
           DEPENDENCY_TRAIN_REFRESH_RECEIPT: ${{ needs.publish-group.outputs.receipt || needs.refresh.outputs.receipt }}
           DEPENDENCY_TRAIN_COHORT_PRS: ${{ inputs.reconcile_prs || '' }}
-          DEPENDENCY_TRAIN_RECONCILE_TARGET: ${{ inputs.target || '' }}
+          DEPENDENCY_TRAIN_RECONCILE_TARGET: ${{ inputs.from_morning != true && inputs.target || '' }}
         run: node scripts/candidate-train/reconcile.js
       - uses: actions/upload-artifact@v4
         id: artifact
@@ -290,7 +290,7 @@ jobs:
           DEPENDENCY_TRAIN_INLINE_REFRESH: ${{ inputs.from_morning == true }}
           DEPENDENCY_TRAIN_REFRESH_RECEIPT: ${{ needs.publish-group.outputs.receipt || needs.refresh.outputs.receipt }}
           DEPENDENCY_TRAIN_COHORT_PRS: ${{ inputs.reconcile_prs || '' }}
-          DEPENDENCY_TRAIN_RECONCILE_TARGET: ${{ inputs.target || '' }}
+          DEPENDENCY_TRAIN_RECONCILE_TARGET: ${{ inputs.from_morning != true && inputs.target || '' }}
           DEPENDENCY_TRAIN_RECONCILE_REPOS: ${{ needs.reconcile.outputs.repositories }}
           DEPENDENCY_TRAIN_BOT_APPROVAL_REPOSITORIES: ${{ vars.DEPENDENCY_TRAIN_BOT_APPROVAL_REPOSITORIES }}
           DEPENDENCY_TRAIN_RECONCILE_APPROVED: 'true'
