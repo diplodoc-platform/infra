@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const {apiFixture} = require('../helpers/candidate-api');
+const {mismatchEvidence, mismatchRequest} = require('./candidate-deep-profile.test');
 const {planTrain} = require('../../scripts/candidate-train/plan');
 const {assertNoCompetingPull} = require('../../scripts/candidate-train/prepare-plan');
 const {preparedBranch} = require('../../scripts/candidate-train/prepare-policy');
@@ -85,6 +86,38 @@ test('refresh selects stale PRs only in a complete group and Morning still requi
     stale.rebaseable = true;
     stale.commits = 2;
     assert.equal((await plan()).group, null);
+});
+
+test('a proved baseline mismatch makes a stale source eligible only for Refresh', async () => {
+    const api = apiFixture();
+    const pr = api.addPull('alpha', 1, {stale: true, dependency: 'postcss'});
+    const source = {
+        repo: 'alpha',
+        number: pr.number,
+        sha: pr.head.sha,
+        baseSha: pr.base.sha,
+        refreshTo: api.graph.find(({repo}) => repo === 'alpha').sha,
+        risk: 'high',
+        profile: 'document-transform',
+    };
+    const meta = sha('a');
+    const evidence = mismatchEvidence(source, meta);
+    api.request = mismatchRequest(source, evidence, api.request);
+    const fetchChecks = api.evidence.fetchCheckRuns;
+    api.evidence.fetchCheckRuns = async (...args) => {
+        const checks = await fetchChecks(...args);
+        return {...checks, check_runs: [...checks.check_runs, evidence.check]};
+    };
+    const high = {...env, DEPENDENCY_TRAIN_MAX_RISK: 'high'};
+
+    const refresh = await select(api, high);
+    assert.deepEqual(refresh.group.sources, [source]);
+    assert.equal((await select(api, high, {refresh: false})).selected.length, 0);
+    evidence.artifact.expired = true;
+    assert.equal((await select(api, high)).group, null);
+    evidence.artifact.expired = false;
+    pr.rebaseable = false;
+    assert.equal((await select(api, high)).group, null);
 });
 
 test('Refresh drops the first group when its only source would rebase empty', async () => {
