@@ -34,17 +34,24 @@ test('classifies the actual dependency diff before invoking testpack', () => {
 
 test('does not select deep verification from the repository name', () => {
     const deep = workflow.jobs['deep-verification'];
-    assert.strictEqual(
-        deep.if,
-        "github.event.pull_request.user.login == 'dependabot[bot]' && needs.dependency-risk-assessment.outputs.run-deep == 'true'",
-    );
+    assert.strictEqual(deep.if, "needs.dependency-risk-assessment.outputs.run-deep == 'true'");
     assert.ok(!workflowSource.includes('["cli","components","transform"]'));
 });
 
-test('only Dependabot PR authors can start the automatic deep-verification caller', () => {
+test('only Dependabot and same-repo prepared PRs from diplodoc-bot start the deep caller', () => {
+    const steps = workflow.jobs['dependency-risk-assessment'].steps;
+    const prepared = steps.find((step) => step.id === 'prepared');
+    assert.match(prepared.if, /github\.event\.pull_request\.user\.login == 'diplodoc-bot'/);
+    assert.match(prepared.if, /github\.repository_owner == 'diplodoc-platform'/);
+    assert.match(prepared.if, /github\.event\.pull_request\.base\.ref == 'master'/);
+    assert.match(
+        prepared.if,
+        /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/,
+    );
+    assert.ok(prepared.run.includes('^codex/dependency-group-[a-f0-9]{24}$'));
     assert.strictEqual(
-        workflow.jobs['dependency-risk-assessment'].steps.find((step) => step.id === 'decision').if,
-        "github.event.pull_request.user.login == 'dependabot[bot]'",
+        steps.find((step) => step.id === 'decision').if,
+        "github.event.pull_request.user.login == 'dependabot[bot]' || steps.prepared.outputs.eligible == 'true'",
     );
     // Check the PR author, not the actor: a human may rerun a Dependabot PR.
     assert.ok(!workflowSource.includes('github.actor'));

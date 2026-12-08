@@ -42,7 +42,14 @@ const {declares} = require('./cohort');
 const {riskSelection, groupRisk, assertRiskAllowed} = require('./risk');
 const {requireDeepProfile, canRefreshBaselineMismatch} = require('./deep-profile');
 const {DEEP_PROFILES} = require('../dependency-verification-profiles');
-const {isPreparedSource, preparedBranch, validatePreparedLock} = require('./prepare-policy');
+const {
+    isPreparedSource,
+    preparedBranch,
+    preparation,
+    assertUnregisteredPin,
+    validatePreparedLock,
+    validatePinSeed,
+} = require('./prepare-policy');
 const {findPreparation} = require('./prepare-plan');
 const {packageRegistrationsAt} = require('./metapackage');
 const {reconciliationSeed} = require('./reconcile-lock');
@@ -156,18 +163,17 @@ function assess(
         );
     }
     if (prepared) {
-        assert.deepEqual(before, after, 'Prepared PR must preserve package.json');
-        assert.deepEqual(
-            files.map(({filename}) => filename),
-            ['package-lock.json'],
-        );
         const target = changedInput(before, after, oldLock, newLock);
+        const {manifest} = preparation(before, oldLock, target, true);
+        const changesManifest = manifest !== before;
+        if (changesManifest) assertUnregisteredPin(pr.base.repo.name, target.name, registry);
+        assert.deepEqual(after, manifest, 'Unexpected prepared manifest');
+        assert.deepEqual(files.map(({filename}) => filename).sort(), [
+            'package-lock.json',
+            ...(changesManifest ? ['package.json'] : []),
+        ]);
         assert.equal(pr.head.ref, preparedBranch(target));
-        validatePreparedLock(before, oldLock, newLock, target);
-        assert.ok(
-            !DEEP_PROFILES.includes(assessment.verificationProfile),
-            'Prepared PR requires a Dependabot-only deep profile',
-        );
+        validatePreparedLock(before, oldLock, newLock, target, manifest);
     }
     assert.ok(
         !changes.some(
@@ -207,6 +213,24 @@ async function planTrain(
     } = {},
 ) {
     const refreshed = readRefreshReceipt(env);
+    const cohortTarget = env.DEPENDENCY_TRAIN_COHORT_TARGET || '';
+    if (cohortTarget) {
+        assert.ok(
+            env.GITHUB_EVENT_NAME === 'workflow_dispatch' &&
+                env.DEPENDENCY_TRAIN_SELECTION_MODE === 'cohort' &&
+                !env.DEPENDENCY_TRAIN_COHORT_PRS?.trim() &&
+                !env.DEPENDENCY_TRAIN_COHORT_DEPENDENCY?.trim() &&
+                Number(env.DEPENDENCY_TRAIN_PR_NUMBER || 0) === 0 &&
+                Number(env.DEPENDENCY_TRAIN_WAVE || 1) === 1,
+            'An exact target requires the automatic cohort selector',
+        );
+        const separator = cohortTarget.lastIndexOf('@');
+        assert.ok(separator > 0, 'Use an exact package@version target');
+        preparedBranch({
+            name: cohortTarget.slice(0, separator),
+            version: cohortTarget.slice(separator + 1),
+        });
+    }
     assert.ok(!refreshed || !refresh, 'Refresh cannot consume its own receipt');
     if (env.DEPENDENCY_TRAIN_COHORT_PRS?.trim()) {
         assert.ok(!refresh, 'Refresh only supports automatically discovered groups');
@@ -266,6 +290,7 @@ async function planTrain(
     const sourceFiles = new Map();
     const masters = new Map();
     const openPulls = new Map();
+    const pinSeeds = [];
     let cliLock;
     const readSource = (repo, sha, filename) => {
         const key = `${repo}:${sha}:${filename}`;
@@ -363,6 +388,31 @@ async function planTrain(
                     proposedBase.version,
                     'Update metapackage submodules before this pilot',
                 );
+                const source = `${repo}#${pr.number}`;
+                const input = inputs.get(source);
+                if (
+                    refresh &&
+                    prepareMissing &&
+                    target &&
+                    pr.user?.login === 'dependabot[bot]' &&
+                    pr.head.ref?.startsWith('dependabot/') &&
+                    input &&
+                    target === `${input.name}@${input.version}`
+                ) {
+                    try {
+                        validatePinSeed(repo, before, after, oldLock, newLock, input, registry);
+                        pinSeeds.push({
+                            repo,
+                            number: pr.number,
+                            sha: pr.head.sha,
+                            baseSha: pr.base.sha,
+                            risk: assessment.maxRisk,
+                            createdAt: new Date(pr.created_at).toISOString(),
+                        });
+                    } catch {
+                        // Other Dependabot updates still require the regular evidence below.
+                    }
+                }
                 const checks = await evidence.fetchCheckRuns(
                     env.GH_TOKEN,
                     OWNER,
@@ -462,6 +512,7 @@ async function planTrain(
                 }),
                 baseline: group.baseline || [],
                 ...(group.missing ? {missing: group.missing} : {}),
+                ...(group.pinSeed ? {pinSeed: group.pinSeed} : {}),
             });
             const obsolete = [];
             const inspected = new Set();
@@ -491,6 +542,49 @@ async function planTrain(
                     const candidates = incomplete.filter(
                         (item) => matchesTarget(item) && matchesRisk(item),
                     );
+                    // A verified pin seed supplies the target even when its own CI is red.
+                    // Every replacement must be independently prepared and checked.
+                    if (pinSeeds.length === 1) {
+                        const [seed] = pinSeeds;
+                        const ready = [...sources.values()].find(
+                            (item) =>
+                                item.repo === seed.repo &&
+                                inputs.get(sourceKey(item))?.name ===
+                                    inputs.get(sourceKey(seed)).name &&
+                                inputs.get(sourceKey(item))?.version ===
+                                    inputs.get(sourceKey(seed)).version,
+                        );
+                        if (!ready || ready.prepared) {
+                            const withSeed = rankGroups(
+                                ready ? [...sources.values()] : [...sources.values(), seed],
+                            );
+                            const proposal = [...withSeed.groups, ...withSeed.incomplete].find(
+                                (item) =>
+                                    matchesRisk(item) &&
+                                    matchesTarget(item) &&
+                                    item.requests.some(
+                                        (source) => sourceKey(source) === sourceKey(ready || seed),
+                                    ),
+                            );
+                            if (proposal)
+                                candidates.push({
+                                    ...proposal,
+                                    requests: proposal.requests.filter(
+                                        (source) => sourceKey(source) !== sourceKey(seed),
+                                    ),
+                                    missing: [
+                                        ...(proposal.missing || []),
+                                        ...(ready ? [] : [seed.repo]),
+                                    ].sort(),
+                                    pinSeed: {
+                                        repo: seed.repo,
+                                        number: seed.number,
+                                        sha: seed.sha,
+                                        baseSha: seed.baseSha,
+                                    },
+                                });
+                        }
+                    }
                     const waiting = candidates.filter(({dependency}) =>
                         active.has(preparedBranch(dependency)),
                     );
@@ -501,6 +595,7 @@ async function planTrain(
                         openPulls,
                         readSource,
                         request,
+                        registry,
                     );
                     group = preparation.group;
                     preparationBlocked = preparation.blocked;
@@ -539,7 +634,12 @@ async function planTrain(
             }
         }
         const {groups, excluded: blockedGroups} = rankGroups(inventory);
-        const eligibleGroups = groups.filter(matchesRisk);
+        const eligibleGroups = groups.filter(
+            (group) =>
+                matchesRisk(group) &&
+                (!cohortTarget ||
+                    cohortTarget === `${group.dependency.name}@${group.dependency.version}`),
+        );
         automaticReport = {groups: eligibleGroups, excluded: blockedGroups, riskSelection: risk};
         assert.ok(
             waveNumber <= Math.max(1, automaticReport.groups.length),

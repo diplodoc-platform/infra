@@ -1,12 +1,15 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const fs = require('node:fs');
 const {execFileSync} = require('node:child_process');
 const {apiFixture} = require('../helpers/candidate-api');
 const {
     assertPreparedCI,
+    assertPreparedDeepCI,
     hasAppReconciliationCI,
 } = require('../../scripts/candidate-train/prepare-ci');
-const {preparedBranch} = require('../../scripts/candidate-train/prepare-policy');
+const {preparedBranch, preparation} = require('../../scripts/candidate-train/prepare-policy');
+const {generateLock, validateProposal} = require('../../scripts/candidate-train/prepare-lock');
 const {publishPreparation} = require('../../scripts/candidate-train/prepare-publish');
 
 const tests = [];
@@ -167,6 +170,89 @@ test('repository workflow changes fail before prepared CI can run', async () => 
         /differs from the reviewed/,
     );
     await assert.rejects(assertPreparedCI('alpha', sha('d'), request), /has not been reviewed/);
+});
+
+test('a deep group needs the exact distributed caller on the reviewed base', () => {
+    const workflow = '.github/workflows/dependency-risk-assessment.yml';
+    const blob = execFileSync('git', ['hash-object', path.join(root, 'scaffolding', workflow)], {
+        cwd: root,
+        encoding: 'utf8',
+    }).trim();
+    const entry = {path: workflow, type: 'blob', mode: '100644', sha: blob};
+    assert.doesNotThrow(() => assertPreparedDeepCI('tabs-extension', [entry]));
+    assert.throws(
+        () => assertPreparedDeepCI('tabs-extension', []),
+        /reviewed deep verification caller/,
+    );
+    assert.throws(
+        () => assertPreparedDeepCI('tabs-extension', [{...entry, sha: sha('f')}]),
+        /reviewed deep verification caller/,
+    );
+});
+
+test('prepares the manifest and lock together for a same-series exact pin upgrade', () => {
+    const dependency = {name: 'slugify', version: '1.6.9'};
+    const manifest = {dependencies: {slugify: '1.6.6'}};
+    const old = {
+        lockfileVersion: 3,
+        packages: {'': manifest, 'node_modules/slugify': {version: '1.6.6'}},
+    };
+    const desired = preparation(manifest, old, dependency, true).manifest;
+    const expected = {
+        lockfileVersion: 3,
+        packages: {
+            '': desired,
+            'node_modules/slugify': {
+                version: '1.6.9',
+                resolved: 'https://registry.npmjs.org/slugify/-/slugify-1.6.9.tgz',
+                integrity: `sha512-${Buffer.alloc(64).toString('base64')}`,
+            },
+        },
+    };
+    let runs = 0;
+    const lock = generateLock(
+        JSON.stringify(desired),
+        JSON.stringify(old),
+        dependency,
+        (_bin, args, {cwd}) => {
+            runs++;
+            const pkg = path.join(cwd, 'package.json');
+            assert.deepEqual(JSON.parse(fs.readFileSync(pkg)), desired);
+            assert.ok(args.includes('--ignore-scripts'));
+            if (runs === 1) {
+                assert.equal(args.at(-1), 'slugify@1.6.9');
+                fs.writeFileSync(pkg, JSON.stringify({dependencies: {slugify: '1.6.9'}}));
+            }
+            fs.writeFileSync(path.join(cwd, 'package-lock.json'), JSON.stringify(expected));
+        },
+    );
+    assert.equal(runs, 2);
+    const group = {dependency, pinSeed: {repo: 'tabs-extension', number: 168}};
+    const location = {repo: 'transform', baseSha: sha('a')};
+    assert.equal(
+        validateProposal(location, group, manifest, old, lock, [], 'high', desired)
+            .verificationProfile,
+        'document-transform',
+    );
+    assert.throws(
+        () =>
+            validateProposal(
+                location,
+                group,
+                manifest,
+                old,
+                lock,
+                [{dependency: 'slugify'}],
+                'high',
+                desired,
+            ),
+        /registered dependency pin/,
+    );
+    const unrelated = {...desired, scripts: {test: 'other command'}};
+    assert.throws(
+        () => validateProposal(location, group, manifest, old, lock, [], 'high', unrelated),
+        /Unexpected prepared manifest/,
+    );
 });
 
 test('App authorship requires both a reviewed workflow tree and the distributed lockfile check', async () => {

@@ -2,7 +2,12 @@
 
 const assert = require('node:assert/strict');
 const {OWNER, SHA, pages} = require('./common');
-const {preparedBranch, preparationSection, touchesInput} = require('./prepare-policy');
+const {
+    preparedBranch,
+    preparation,
+    assertUnregisteredPin,
+    touchesInput,
+} = require('./prepare-policy');
 
 async function readInputs(readSource, repo, base, head) {
     return Promise.all([
@@ -13,8 +18,16 @@ async function readInputs(readSource, repo, base, head) {
     ]).then((files) => files.map(JSON.parse));
 }
 
-async function assertNoCompetingPull(repo, name, pulls, readSource, request) {
+async function assertNoCompetingPull(repo, name, pulls, readSource, request, pinSeed) {
     for (const pr of pulls) {
+        if (
+            pinSeed?.repo === repo &&
+            pinSeed.number === pr.number &&
+            pinSeed.sha === pr.head.sha &&
+            pinSeed.baseSha === pr.base.sha &&
+            pr.user?.login === 'dependabot[bot]'
+        )
+            continue;
         const files = await pages(`/repos/${OWNER}/${repo}/pulls/${pr.number}/files`, request);
         if (!files.some(({filename}) => ['package.json', 'package-lock.json'].includes(filename)))
             continue;
@@ -31,7 +44,7 @@ async function assertNoCompetingPull(repo, name, pulls, readSource, request) {
 }
 
 /** Select at most one group before npm runs, leaving ordinary candidate admission unchanged. */
-async function findPreparation(groups, graph, masters, pulls, readSource, request) {
+async function findPreparation(groups, graph, masters, pulls, readSource, request, registry) {
     const blocked = [];
     for (const group of groups) {
         try {
@@ -44,7 +57,14 @@ async function findPreparation(groups, graph, masters, pulls, readSource, reques
                     `${repo}: update metapackage submodule first`,
                 );
                 const lock = JSON.parse(await readSource(repo, node.sha, 'package-lock.json'));
-                preparationSection(node.manifest, lock, group.dependency);
+                const {manifest} = preparation(
+                    node.manifest,
+                    lock,
+                    group.dependency,
+                    Boolean(group.pinSeed),
+                );
+                if (manifest !== node.manifest)
+                    assertUnregisteredPin(repo, group.dependency.name, registry);
                 missing.push({repo, baseSha: node.sha});
             }
             const branch = preparedBranch(group.dependency);
@@ -64,6 +84,7 @@ async function findPreparation(groups, graph, masters, pulls, readSource, reques
                     pulls.get(repo),
                     readSource,
                     request,
+                    group.pinSeed,
                 );
             }
             return {group: {...group, missing}, blocked};

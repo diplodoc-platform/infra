@@ -555,10 +555,21 @@ If Morning already has a complete eligible group, Refresh leaves it ready for
 Morning or refreshes its stale sources. Otherwise Refresh can complete **one**
 group seeded by a real Dependabot PR. Before running npm, it checks the pinned
 baseline, the declared ranges, and open PRs in every missing repository. It
-generates lockfiles for that group only. Each proposal must preserve
-`package.json` and every other lock entry, and pass the same risk ceiling. An
-incompatible range, peer-only declaration, additional lock changes, or a profile
-that needs Dependabot's deep CI requires a separate update.
+generates changes for that group only and preserves unrelated lock entries.
+Normal preparation keeps manifest ranges. For an explicit `target` with one
+verified Dependabot PR that updates an unregistered exact pin within one minor
+series, Refresh may use that PR to identify the version even when its CI is red.
+It prepares new bot PRs on current master, changes incompatible exact pins from
+the same minor series to `^target`, and locks the exact target in all affected
+packages. Registered pins, incompatible peer ranges and competing open PRs still
+block preparation. The original seed supplies no verification evidence.
+
+To run this path through Morning, set `target` (for example `slugify@1.6.9`),
+select automatic `cohort` mode, leave `cohort_prs` empty and enable
+`DEPENDENCY_TRAIN_PREPARE_MISSING_ENABLED`. With `dry_run: false`, Morning asks
+Refresh to prepare that target and waits for required CI and the selected deep
+profile on each published SHA. Deep candidates require the reviewed
+`dependency-risk-assessment.yml` caller in each target repository before writes.
 
 To inspect a group, manually dispatch **Refresh Depends** with
 `dry_run: true` and `prepare_missing: true`. Optionally set `target` to an exact
@@ -567,7 +578,8 @@ artifact includes the candidate lockfiles. A dry run works before the target
 repositories have deployed the reviewed candidate workflows.
 
 Live preparation supports the reviewed workflow trees for `algolia-extension`,
-`components`, `liquid`, `openapi-extension`, `transform` and `translation`. The infra GitHub App
+`components`, `liquid`, `openapi-extension`, `tabs-extension`, `transform` and
+`translation`. The infra GitHub App
 creates branches in the original repositories, and
 `diplodoc-bot` opens the source PRs. The writer validates the complete plan and
 checks the reviewed workflow directory of each repository before writing.

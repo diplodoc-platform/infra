@@ -6,7 +6,8 @@ const {OWNER, REPO, SHA, github, pages, fileAt, read} = require('./common');
 const {planTrain} = require('./plan');
 const {applyRefresh, refreshOptions} = require('./refresh');
 const {BOT, preparedBranch, isPreparedSource} = require('./prepare-policy');
-const {assertPreparedCI} = require('./prepare-ci');
+const {assertPreparedCI, assertPreparedDeepCI} = require('./prepare-ci');
+const {needsDeepProfile} = require('./deep-profile');
 const {assertNoCompetingPull} = require('./prepare-plan');
 const {readPolicy, canonicalInputs, validateProposal} = require('./prepare-lock');
 const {writeRefreshReceipt} = require('./refresh-receipt');
@@ -16,13 +17,20 @@ async function currentMaster(request, {repo, baseSha}) {
     assert.equal(current.commit.sha, baseSha, `${repo}: master advanced; rerun Refresh`);
 }
 
-async function publishLock(item, dependency, bot, request, appRequest, botRequest) {
+async function publishLock(item, {dependency, pinSeed}, bot, request, appRequest, botRequest) {
     const prefix = `/repos/${OWNER}/${item.repo}`;
     const branch = preparedBranch(dependency);
     await currentMaster(request, item);
     const competing = await pages(`${prefix}/pulls?state=open&base=master`, request);
     const readSource = (repo, sha, file) => fileAt(repo, sha, file, request);
-    await assertNoCompetingPull(item.repo, dependency.name, competing, readSource, request);
+    await assertNoCompetingPull(
+        item.repo,
+        dependency.name,
+        competing,
+        readSource,
+        request,
+        pinSeed,
+    );
 
     // Never recreate deliberately closed PRs for this target.
     const previous = await pages(
@@ -42,6 +50,16 @@ async function publishLock(item, dependency, bot, request, appRequest, botReques
                     type: 'blob',
                     content: JSON.stringify(item.lock, null, 2) + '\n',
                 },
+                ...(item.manifest
+                    ? [
+                          {
+                              path: 'package.json',
+                              mode: '100644',
+                              type: 'blob',
+                              content: JSON.stringify(item.manifest, null, 2) + '\n',
+                          },
+                      ]
+                    : []),
             ],
         },
     });
@@ -84,7 +102,11 @@ async function publishLock(item, dependency, bot, request, appRequest, botReques
             base: 'master',
             draft: false,
             title,
-            body: 'This lockfile update completes a coordinated dependency group. The manifest ranges are preserved. Morning checks this exact head and the other group members before any candidate build.',
+            body:
+                'This change completes a coordinated dependency group. Morning checks this exact head and the other group members before any candidate build.' +
+                (pinSeed
+                    ? `\n\nDependabot source: ${OWNER}/${pinSeed.repo}#${pinSeed.number}.`
+                    : ''),
         },
     });
     assert.ok(isPreparedSource(pr));
@@ -120,19 +142,22 @@ async function publishPreparation(plan, locks, env, request = github, hooks = {}
         assert.match(item.baseSha, SHA);
         assert.deepEqual({repo: item.repo, baseSha: item.baseSha}, group.missing[i]);
         await currentMaster(reader, item);
-        await checkCI(item.repo, item.baseSha, reader);
+        const workflowTree = await checkCI(item.repo, item.baseSha, reader);
         const [manifest, lock] = await canonicalInputs(item, reader);
-        assessments.push(
-            validateProposal(
-                item,
-                group,
-                JSON.parse(manifest),
-                JSON.parse(lock),
-                item.lock,
-                registry,
-                env.DEPENDENCY_TRAIN_MAX_RISK || 'low',
-            ),
+        const assessment = validateProposal(
+            item,
+            group,
+            JSON.parse(manifest),
+            JSON.parse(lock),
+            item.lock,
+            registry,
+            env.DEPENDENCY_TRAIN_MAX_RISK || 'low',
+            item.manifest,
         );
+        if (needsDeepProfile({risk: assessment.maxRisk, profile: assessment.verificationProfile})) {
+            assertPreparedDeepCI(item.repo, workflowTree);
+        }
+        assessments.push(assessment);
     }
 
     const bot = await botRequest('/user');
@@ -143,14 +168,7 @@ async function publishPreparation(plan, locks, env, request = github, hooks = {}
         report(`${item.repo}#${item.number} @ ${sha}: ${result}`),
     );
     for (const [index, item] of locks.entries()) {
-        const source = await publishLock(
-            item,
-            group.dependency,
-            bot,
-            reader,
-            appRequest,
-            botRequest,
-        );
+        const source = await publishLock(item, group, bot, reader, appRequest, botRequest);
         const {maxRisk: risk, verificationProfile: profile} = assessments[index];
         sources.push({...source, risk, profile});
         report(`Opened https://github.com/${OWNER}/${item.repo}/pull/${source.number}`);
