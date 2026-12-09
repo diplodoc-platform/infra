@@ -1,11 +1,17 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
+const {mock} = require('node:test');
 const {apiFixture} = require('../helpers/candidate-api');
 const {mismatchEvidence, mismatchRequest} = require('./candidate-deep-profile.test');
 const {planTrain} = require('../../scripts/candidate-train/plan');
 const {assertNoCompetingPull} = require('../../scripts/candidate-train/prepare-plan');
 const {preparedBranch} = require('../../scripts/candidate-train/prepare-policy');
-const {applyRefresh, closeObsoleteSources} = require('../../scripts/candidate-train/refresh');
+const {
+    applyRefresh,
+    closeObsoleteSources,
+    inTemporaryDirectory,
+} = require('../../scripts/candidate-train/refresh');
 
 const tests = [];
 const test = (name, fn) => tests.push({name, fn});
@@ -17,6 +23,44 @@ const env = {
     DEPENDENCY_TRAIN_SELECTION_MODE: 'cohort',
     DEPENDENCY_TRAIN_REPOSITORIES: 'all',
 };
+
+test('Refresh retries temporary cleanup and keeps the operation result if ENOTEMPTY persists', async () => {
+    const directories = [];
+    const remove = fs.rmSync;
+    const cleanupError = Object.assign(new Error('directory not empty after retries'), {
+        code: 'ENOTEMPTY',
+    });
+    const warn = mock.method(console, 'warn', () => {});
+    const cleanup = mock.method(fs, 'rmSync', (directory, options) => {
+        if (!directories.includes(directory)) return remove(directory, options);
+        assert.equal(options.recursive, true);
+        assert.ok(options.maxRetries > 0);
+        throw cleanupError;
+    });
+    try {
+        assert.equal(
+            await inTemporaryDirectory((directory) => {
+                directories.push(directory);
+                return 'tree already verified';
+            }),
+            'tree already verified',
+        );
+
+        const verificationError = new Error('rebase tree differs');
+        await assert.rejects(
+            inTemporaryDirectory((directory) => {
+                directories.push(directory);
+                throw verificationError;
+            }),
+            (error) => error === verificationError,
+        );
+        assert.equal(warn.mock.callCount(), 2);
+    } finally {
+        cleanup.mock.restore();
+        warn.mock.restore();
+        for (const directory of directories) remove(directory, {recursive: true, force: true});
+    }
+});
 
 async function select(api, variables = env, {refresh = true, ...options} = {}) {
     const cwd = process.cwd();
