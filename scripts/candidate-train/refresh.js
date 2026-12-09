@@ -197,7 +197,12 @@ async function inTemporaryDirectory(run) {
     try {
         return await run(directory);
     } finally {
-        fs.rmSync(directory, {recursive: true, force: true});
+        try {
+            fs.rmSync(directory, {recursive: true, force: true, maxRetries: 3});
+        } catch (error) {
+            if (error.code !== 'ENOTEMPTY') throw error;
+            console.warn(`Refresh could not remove its temporary directory: ${error.message}`);
+        }
     }
 }
 
@@ -392,4 +397,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = {applyRefresh, closeObsoleteSources, refreshOptions};
+module.exports = {applyRefresh, closeObsoleteSources, inTemporaryDirectory, refreshOptions};
