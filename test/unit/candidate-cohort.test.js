@@ -54,6 +54,24 @@ test('cohort accepts more than three exact human PRs and orders dependencies bef
     assert.throws(() => validatePlan(legacy));
 });
 
+test('companion PRs are identity-bound without substituting a shared-dependency consumer', async () => {
+    const plan = await select(fixture());
+    const node = plan.graph.find(({repo}) => repo === 'unrelated');
+    const originalId = plan.id;
+    plan.selected.push({...node, number: 7, baseSha: SHA, risk: 'low', profile: 'standard-ci'});
+    plan.cohort.requests.push({repo: node.repo, number: 7});
+    plan.cohort.companions = [node.repo];
+    plan.id = planId(plan);
+    assert.notEqual(plan.id, originalId);
+    validatePlan(plan);
+    verifyCohortInput(plan, node, {packages: {}}, '/no-install-needed');
+    assert.throws(() => verifyCohortInput(plan, plan.selected[0], {packages: {}}), /cohort input/);
+
+    plan.cohort.companions.unshift(plan.selected[0].repo);
+    plan.id = planId(plan);
+    assert.throws(() => validatePlan(plan), /selected non-consumer/);
+});
+
 test('manual grouping rejects duplicate repositories, malformed identities and excluded roots', () => {
     for (const value of [
         '',

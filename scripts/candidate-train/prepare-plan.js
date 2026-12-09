@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const {OWNER, SHA, pages} = require('./common');
+const {assertPreparedCI, hasAppGroupCI} = require('./prepare-ci');
 const {
     preparedBranch,
     preparation,
@@ -44,7 +45,16 @@ async function assertNoCompetingPull(repo, name, pulls, readSource, request, pin
 }
 
 /** Select at most one group before npm runs, leaving ordinary candidate admission unchanged. */
-async function findPreparation(groups, graph, masters, pulls, readSource, request, registry) {
+async function findPreparation(
+    groups,
+    graph,
+    masters,
+    pulls,
+    readSource,
+    request,
+    registry,
+    {allowLegacyReplacement = false} = {},
+) {
     const blocked = [];
     for (const group of groups) {
         try {
@@ -68,15 +78,31 @@ async function findPreparation(groups, graph, masters, pulls, readSource, reques
                 missing.push({repo, baseSha: node.sha});
             }
             const branch = preparedBranch(group.dependency);
-            for (const {repo} of missing) {
+            for (const {repo, baseSha} of missing) {
                 const previous = await pages(
                     `/repos/${OWNER}/${repo}/pulls?state=all&head=${OWNER}:${encodeURIComponent(branch)}`,
                     request,
                 );
+                if (previous.length) {
+                    assert.ok(
+                        allowLegacyReplacement &&
+                            previous.length === 1 &&
+                            previous[0].state === 'closed' &&
+                            !previous[0].merged_at &&
+                            previous[0].user?.login === 'diplodoc-bot' &&
+                            hasAppGroupCI(await assertPreparedCI(repo, baseSha, request)),
+                        `${repo}: a prepared PR already exists for this target`,
+                    );
+                }
+                const appBranch = preparedBranch(group.dependency, true);
+                const appPrevious = await pages(
+                    `/repos/${OWNER}/${repo}/pulls?state=all&head=${OWNER}:${encodeURIComponent(appBranch)}`,
+                    request,
+                );
                 assert.equal(
-                    previous.length,
+                    appPrevious.length,
                     0,
-                    `${repo}: a prepared PR already exists for this target`,
+                    `${repo}: an App PR already exists for this target`,
                 );
                 await assertNoCompetingPull(
                     repo,
