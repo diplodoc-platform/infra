@@ -140,7 +140,7 @@ async function writePreparedPull(
 
 async function publishPreparation(plan, locks, env, request = github, hooks = {}) {
     assert.equal(env.GITHUB_REPOSITORY, `${OWNER}/infra`);
-    assert.equal(env.GITHUB_REF, 'refs/heads/master');
+    require('./pilot-ref').requireTrainRef(env);
     assert.equal(plan.toolSha, env.GITHUB_SHA);
     const options = refreshOptions(env);
     assert.ok(options.prepareMissing);

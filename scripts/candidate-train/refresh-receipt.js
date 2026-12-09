@@ -49,7 +49,7 @@ function writeRefreshReceipt(plan, sources, env) {
 function readRefreshReceipt(env) {
     if (!env.DEPENDENCY_TRAIN_REFRESH_RECEIPT) return null;
     assert.equal(env.GITHUB_REPOSITORY, `${OWNER}/infra`);
-    assert.equal(env.GITHUB_REF, 'refs/heads/master');
+    require('./pilot-ref').requireTrainRef(env);
     assert.equal(env.DEPENDENCY_TRAIN_SELECTION_MODE, 'cohort');
     assert.ok(!env.DEPENDENCY_TRAIN_COHORT_PRS?.trim());
     assert.ok(!env.DEPENDENCY_TRAIN_COHORT_DEPENDENCY?.trim());

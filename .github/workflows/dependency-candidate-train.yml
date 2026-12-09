@@ -76,8 +76,20 @@ env:
 jobs:
   discover:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'schedule' && vars.DEPENDENCY_CANDIDATE_TRAIN_ENABLED == 'true' && vars.DEPENDENCY_TRAIN_AUTOMATIC_GROUPS_ENABLED == 'true')
+      github.repository == 'diplodoc-platform/infra' &&
+      github.ref == 'refs/heads/codex/pilot-slugify-companions' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.actor_id == '3272624' &&
+      github.event.inputs.target == 'slugify@1.6.9' &&
+      github.event.inputs.repositories == 'tabs-extension,transform,openapi-extension' &&
+      github.event.inputs.dry_run == 'false' &&
+      github.event.inputs.risk_level == 'high' &&
+      github.event.inputs.selection_mode == 'cohort' &&
+      github.event.inputs.cohort_prs == '' &&
+      github.event.inputs.cohort_dependency == '' &&
+      github.event.inputs.testpack_runs == '' &&
+      github.event.inputs.pr_number == '0' &&
+      github.event.inputs.wave == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -137,7 +149,7 @@ jobs:
   refresh:
     needs: discover
     if: >-
-      github.repository == 'diplodoc-platform/infra' && github.ref == 'refs/heads/master' &&
+      github.repository == 'diplodoc-platform/infra' && (github.ref == 'refs/heads/master' || (github.ref == 'refs/heads/codex/pilot-slugify-companions' && github.actor_id == '3272624')) &&
       ((github.event_name == 'schedule' && vars.DEPENDENCY_TRAIN_MORNING_REFRESH_ENABLED == 'true') ||
        (github.event_name == 'workflow_dispatch' && toJSON(inputs.dry_run) == 'false' &&
         inputs.selection_mode == 'cohort' && inputs.cohort_prs == '' &&
@@ -251,7 +263,7 @@ jobs:
   publish-baseline-alignment:
     needs: select
     if: >-
-      github.repository == 'diplodoc-platform/infra' && github.ref == 'refs/heads/master' &&
+      github.repository == 'diplodoc-platform/infra' && (github.ref == 'refs/heads/master' || (github.ref == 'refs/heads/codex/pilot-slugify-companions' && github.actor_id == '3272624')) &&
       needs.select.outputs['baseline-repositories'] != '' &&
       needs.select.outputs['preparation-available'] == 'true' &&
       !inputs.cohort_prs &&

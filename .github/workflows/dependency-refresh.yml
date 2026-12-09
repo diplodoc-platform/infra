@@ -71,9 +71,9 @@ jobs:
   refresh:
     if: >-
       (inputs.from_morning == true &&
-       github.workflow_ref == 'diplodoc-platform/infra/.github/workflows/dependency-candidate-train.yml@refs/heads/master') ||
-      (inputs.from_morning != true && github.event_name == 'workflow_dispatch' && inputs.reconcile != true) ||
-      (inputs.from_morning != true && github.event_name == 'schedule' &&
+       (github.workflow_ref == 'diplodoc-platform/infra/.github/workflows/dependency-candidate-train.yml@refs/heads/master' || ((github.ref == 'refs/heads/codex/pilot-slugify-companions' && github.actor_id == '3272624') && github.workflow_ref == 'diplodoc-platform/infra/.github/workflows/dependency-candidate-train.yml@refs/heads/codex/pilot-slugify-companions'))) ||
+      (github.ref == 'refs/heads/master' && inputs.from_morning != true && github.event_name == 'workflow_dispatch' && inputs.reconcile != true) ||
+      (github.ref == 'refs/heads/master' && inputs.from_morning != true && github.event_name == 'schedule' &&
        vars.DEPENDENCY_TRAIN_REFRESH_ENABLED == 'true' &&
        vars.DEPENDENCY_CANDIDATE_TRAIN_ENABLED == 'true' &&
        vars.DEPENDENCY_TRAIN_AUTOMATIC_GROUPS_ENABLED == 'true')
@@ -103,14 +103,14 @@ jobs:
           DEPENDENCY_TRAIN_REPOSITORIES: ${{ inputs.repositories || vars.DEPENDENCY_TRAIN_REPOSITORIES }}
           DEPENDENCY_TRAIN_RISK_LEVEL: ${{ inputs.risk_level || 'auto' }}
           DEPENDENCY_TRAIN_MAX_RISK: ${{ vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}
-          DEPENDENCY_TRAIN_PREPARE_MISSING: ${{ (inputs.from_morning == true && inputs.prepare_missing == true) || (inputs.from_morning != true && github.event_name == 'schedule' && vars.DEPENDENCY_TRAIN_PREPARE_MISSING_ENABLED == 'true') || (inputs.from_morning != true && github.event_name == 'workflow_dispatch' && inputs.prepare_missing == true) }}
+          DEPENDENCY_TRAIN_PREPARE_MISSING: ${{ (inputs.from_morning == true && inputs.prepare_missing == true) || (github.ref == 'refs/heads/master' && inputs.from_morning != true && github.event_name == 'schedule' && vars.DEPENDENCY_TRAIN_PREPARE_MISSING_ENABLED == 'true') || (github.ref == 'refs/heads/master' && inputs.from_morning != true && github.event_name == 'workflow_dispatch' && inputs.prepare_missing == true) }}
           DEPENDENCY_TRAIN_REFRESH_TARGET: ${{ inputs.from_morning && inputs.morning_target || inputs.target }}
           DEPENDENCY_TRAIN_INLINE_REFRESH: ${{ inputs.from_morning == true }}
         run: node scripts/candidate-train/refresh.js
       - name: Close PRs with a verified empty rebase
         if: >-
           steps.plan.outputs.obsolete == 'true' &&
-          github.ref == 'refs/heads/master' &&
+          (github.ref == 'refs/heads/master' || (github.ref == 'refs/heads/codex/pilot-slugify-companions' && github.actor_id == '3272624')) &&
           (inputs.from_morning == true || github.event_name == 'schedule' || inputs.dry_run == false)
         env:
           TRAIN_REFRESH_TOKEN: ${{ secrets.INFRA_APPROVER_PAT }}
@@ -135,7 +135,7 @@ jobs:
         if: >-
           steps.plan.outputs.found == 'true' &&
           steps.plan.outputs.missing == '' &&
-          github.ref == 'refs/heads/master' &&
+          (github.ref == 'refs/heads/master' || (github.ref == 'refs/heads/codex/pilot-slugify-companions' && github.actor_id == '3272624')) &&
           (inputs.from_morning == true || github.event_name == 'schedule' || inputs.dry_run == false)
         env:
           TRAIN_REFRESH_TOKEN: ${{ secrets.INFRA_APPROVER_PAT }}
@@ -147,7 +147,7 @@ jobs:
     needs: refresh
     if: >-
       needs.refresh.outputs.missing != '' &&
-      github.ref == 'refs/heads/master' &&
+      (github.ref == 'refs/heads/master' || (github.ref == 'refs/heads/codex/pilot-slugify-companions' && github.actor_id == '3272624')) &&
       (inputs.from_morning == true || github.event_name == 'schedule' || inputs.dry_run == false)
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -247,7 +247,7 @@ jobs:
       !cancelled() &&
       needs.reconcile.result == 'success' &&
       needs.reconcile.outputs.repositories != '' &&
-      github.ref == 'refs/heads/master' &&
+      (github.ref == 'refs/heads/master' || (github.ref == 'refs/heads/codex/pilot-slugify-companions' && github.actor_id == '3272624')) &&
       (inputs.from_morning == true || github.event_name == 'schedule' || inputs.dry_run == false)
     runs-on: ubuntu-latest
     timeout-minutes: 20

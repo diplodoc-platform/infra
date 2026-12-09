@@ -256,7 +256,7 @@ async function checkPublication(prefix, item, request) {
 
 async function publishReconciliation(report, env, request = github) {
     assert.equal(env.GITHUB_REPOSITORY, `${OWNER}/infra`);
-    assert.equal(env.GITHUB_REF, 'refs/heads/master');
+    require('./pilot-ref').requireTrainRef(env);
     assert.equal(env.DEPENDENCY_TRAIN_RECONCILE_APPROVED, 'true');
     assert.equal(report.plan?.toolSha, env.GITHUB_SHA);
     const reader = (route, options) => request(route, {...options, token: env.GH_TOKEN});

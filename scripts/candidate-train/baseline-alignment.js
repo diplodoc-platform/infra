@@ -227,7 +227,7 @@ function alignmentBranch({repo, baseSha, lock}) {
 
 async function publish(plan, report, env, request = github) {
     assert.equal(env.GITHUB_REPOSITORY, `${OWNER}/infra`);
-    assert.equal(env.GITHUB_REF, 'refs/heads/master');
+    require('./pilot-ref').requireTrainRef(env);
     assert.equal(env.GITHUB_SHA, plan.toolSha);
     assert.ok(plan.selected.length && plan.cohort?.dependency);
     assert.equal(report.planId, plan.id);

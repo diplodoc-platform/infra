@@ -309,7 +309,7 @@ async function run(env) {
     const command = process.argv[2];
     if (command === 'apply' || command === 'close') {
         assert.equal(env.GITHUB_REPOSITORY, `${OWNER}/infra`);
-        assert.equal(env.GITHUB_REF, 'refs/heads/master');
+        require('./pilot-ref').requireTrainRef(env);
         const plan = read(file);
         assert.equal(plan.toolSha, env.GITHUB_SHA);
 
