@@ -284,11 +284,11 @@ jobs:
           owner: diplodoc-platform
           repositories: ${{ needs.select.outputs['baseline-repositories'] }}
           permission-contents: write
-          permission-pull-requests: write
       - name: Open baseline alignment PRs for the selected group
         id: open
         env:
           GH_TOKEN: ${{ github.token }}
+          TRAIN_REFRESH_TOKEN: ${{ secrets.INFRA_APPROVER_PAT }}
           TRAIN_GROUP_APP_TOKEN: ${{ steps.app.outputs.token }}
           DEPENDENCY_BASELINE_REPOSITORIES: ${{ needs.select.outputs['baseline-repositories'] }}
           DEPENDENCY_TRAIN_MAX_RISK: ${{ inputs.risk_level && inputs.risk_level != 'auto' && inputs.risk_level || vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}

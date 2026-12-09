@@ -177,7 +177,6 @@ jobs:
           owner: diplodoc-platform
           repositories: ${{ needs.refresh.outputs.missing }}
           permission-contents: write
-          permission-pull-requests: write
       - name: Revalidate the plan and publish one group
         id: apply
         env:

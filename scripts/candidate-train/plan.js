@@ -45,7 +45,6 @@ const {DEEP_PROFILES} = require('../dependency-verification-profiles');
 const {
     isPreparedSource,
     preparedBranch,
-    isTrainAppSource,
     preparation,
     assertUnregisteredPin,
     validatePreparedLock,
@@ -173,7 +172,7 @@ function assess(
             'package-lock.json',
             ...(changesManifest ? ['package.json'] : []),
         ]);
-        assert.equal(pr.head.ref, preparedBranch(target, isTrainAppSource(pr)));
+        assert.equal(pr.head.ref, preparedBranch(target));
         validatePreparedLock(before, oldLock, newLock, target, manifest);
     }
     assert.ok(
@@ -590,10 +589,8 @@ async function planTrain(
                                 });
                         }
                     }
-                    const waiting = candidates.filter(
-                        ({dependency}) =>
-                            active.has(preparedBranch(dependency)) ||
-                            active.has(preparedBranch(dependency, true)),
+                    const waiting = candidates.filter(({dependency}) =>
+                        active.has(preparedBranch(dependency)),
                     );
                     const preparation = await findPreparation(
                         !target && waiting.length ? waiting : candidates,
@@ -603,10 +600,6 @@ async function planTrain(
                         readSource,
                         request,
                         registry,
-                        {
-                            allowLegacyReplacement:
-                                Boolean(target) && env.GITHUB_EVENT_NAME === 'workflow_dispatch',
-                        },
                     );
                     group = preparation.group;
                     preparationBlocked = preparation.blocked;

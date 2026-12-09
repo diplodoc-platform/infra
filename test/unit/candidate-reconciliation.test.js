@@ -458,10 +458,10 @@ test('approval re-derives a prepared App PR and rejects altered locks and other 
     locks.set(revisedHead, head);
     await assert.rejects(review(), /differs from canonical inputs/);
     replacement.user.id = 1;
-    await assert.rejects(review(), /trusted App dependency PRs/);
+    await assert.rejects(review(), /trusted App reconciliation/);
     replacement.user.id = 238451397;
     replacement.head.repo = {full_name: 'another/components'};
-    await assert.rejects(review(), /trusted App dependency PRs/);
+    await assert.rejects(review(), /trusted App reconciliation/);
 });
 
 test('immutable lock CI recognizes the App identity and rejects malformed reconciliation branches', () => {
@@ -490,22 +490,7 @@ test('immutable lock CI recognizes the App identity and rejects malformed reconc
         ['someone/components', 'someone/components', ref, 238451397, 'master', false],
         [repo, repo, ref, 123, 'master', false],
         [repo, repo, ref, 238451397, 'other', false],
-        [
-            repo,
-            repo,
-            'codex/dependency-group-prepared-' + 'a'.repeat(24),
-            238451397,
-            'master',
-            true,
-        ],
-        [
-            repo,
-            repo,
-            'codex/dependency-group-alignment-' + 'a'.repeat(24),
-            238451397,
-            'master',
-            true,
-        ],
+        [repo, repo, 'codex/dependency-group-' + 'a'.repeat(24), 238451397, 'master', false],
     ];
     for (const [repository, headRepository, branch, id, base, expected] of scenarios) {
         const context = {
@@ -526,23 +511,15 @@ test('immutable lock CI recognizes the App identity and rejects malformed reconc
         };
         assert.equal(runInNewContext(verify.if, context), expected);
         assert.equal(runInNewContext(writer.if, context), false);
-        assert.equal(
-            Boolean(reconciliationSeed(context.github.event.pull_request)),
-            expected && branch === ref,
-        );
+        assert.equal(Boolean(reconciliationSeed(context.github.event.pull_request)), expected);
     }
 
     assert.equal(branchCheck.shell, 'bash');
     assert.equal(branchCheck.env.HEAD_REF, '${{ github.event.pull_request.head.ref }}');
     if (process.platform !== 'win32') {
-        for (const [head, valid] of [
-            [ref, true],
-            ['codex/dependency-group-alignment-' + 'a'.repeat(24), true],
-            ['codex/dependency-group-reconcile-10-short', false],
-            [ref + '-suffix', false],
-        ]) {
+        for (const head of [ref, 'codex/dependency-group-reconcile-10-short', ref + '-suffix']) {
             const run = spawnSync('bash', ['-c', branchCheck.run], {env: {HEAD_REF: head}});
-            assert.equal(run.status, valid ? 0 : 1);
+            assert.equal(run.status, head === ref ? 0 : 1);
         }
     }
 });
