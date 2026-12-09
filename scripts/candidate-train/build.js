@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const {sharedDependencyFor} = require('./cohort');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -392,8 +393,8 @@ function cloneAt(node, destination) {
 
 /** Check the common build input and its canonical tree, including dev-only inputs. */
 function verifyCohortInput(plan, node, lock, directory) {
-    const dependency = plan.cohort?.dependency;
-    if (!dependency || !plan.selected.some((item) => item.repo === node.repo)) return;
+    const dependency = sharedDependencyFor(plan, node.repo);
+    if (!dependency) return;
     assert.equal(
         lock.packages[`node_modules/${dependency.name}`]?.version,
         dependency.version,

@@ -31,6 +31,7 @@ const {
 const {withArchives, assertDependencyDelta} = require('./build');
 const {runtimeArtifacts} = require('./artifacts');
 const {assembleCliLock} = require('./cli-lock');
+const {alignConsumerLocks} = require('./baseline-alignment');
 const {groupRisk} = require('./risk');
 const {
     readRefreshReceipt,
@@ -141,6 +142,12 @@ async function planReconciliation(plan, maxRisk, request, {baselinePatchesOnly =
         'More than five additional dependencies in the group',
     );
     if (!proposals.length) return {proposals, blockers: []};
+
+    // Additional lockfiles are still proposals here. Check the combined graph
+    // before publishing any PR; Morning later requires their exact green heads.
+    for (const alignment of alignConsumerLocks(plan, cli, locks, {registry, maxRisk})) {
+        locks.set(alignment.repo, alignment.lock);
+    }
 
     // Exercise the same canonical graph comparison as the builder and publisher.
     const archives = new Map(

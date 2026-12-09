@@ -26,6 +26,9 @@ const {runtimeArtifacts, buildReceipts} = require('./artifacts');
 const {preparationStatus} = require('./open-candidate');
 const {readRefreshReceipt} = require('./refresh-receipt');
 const {closeCandidate} = require('./submodules');
+const {completePlan} = require('./baseline-alignment');
+const {verifyOpenSource} = require('./merge');
+const {fetchCheckRuns, fetchRequiredChecks} = require('../auto-merge');
 
 function validatePayload(plan, directory, locks, baselineLock) {
     validatePlan(plan);
@@ -231,11 +234,32 @@ async function revalidateSources(plan, env, request = github, evidence) {
     }
     const start = Number(env.DEPENDENCY_TRAIN_WAVE || 1);
     assert.ok(Number.isSafeInteger(start) && start >= 1, 'Invalid starting group index');
-    const canonical = await planTrain(
+    let canonical = await planTrain(
         {...env, DEPENDENCY_TRAIN_WAVE: String(start + offset)},
         request,
         evidence,
     );
+    if (plan.cohort.companions?.length) {
+        assert.ok(automatic, 'Only automatic plans can add alignment PRs');
+        const sources = plan.cohort.companions.map((repo) =>
+            plan.selected.find((source) => source.repo === repo),
+        );
+        const level = env.DEPENDENCY_TRAIN_RISK_LEVEL;
+        const maxRisk = level && level !== 'auto' ? level : env.DEPENDENCY_TRAIN_MAX_RISK || 'low';
+        canonical = await completePlan(canonical, sources, request, maxRisk);
+        for (const {repo, number} of sources) {
+            const item = canonical.selected.find((source) => source.repo === repo);
+            const pr = await request(`/repos/${OWNER}/${repo}/pulls/${number}`);
+            await verifyOpenSource(
+                item,
+                pr,
+                request,
+                env.GH_TOKEN,
+                evidence || {fetchCheckRuns, fetchRequiredChecks},
+                canonical.metapackageSha,
+            );
+        }
+    }
     for (const key of [
         'schema',
         'toolSha',

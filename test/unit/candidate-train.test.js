@@ -537,6 +537,7 @@ test('manual preparation does not require enabling scheduled execution', () => {
         'select',
         'build',
         'publish-baseline-alignment',
+        'complete-baseline-alignment',
         'build-second',
         'build-third',
         'publish',
@@ -643,7 +644,7 @@ test('Morning builds a ready group even when the optional Refresh is skipped', (
     assert.equal(build('success', true), false);
 });
 
-test('baseline drift reserves writes for live automatic master runs and blocks the CLI build', () => {
+test('baseline drift waits for verified companion PRs before building CLI', () => {
     const {jobs} = yaml.load(
         fs.readFileSync(
             path.join(root, '.github/workflows/dependency-candidate-train.yml'),
@@ -671,9 +672,16 @@ test('baseline drift reserves writes for live automatic master runs and blocks t
         cancelled: () => false,
         toJSON: JSON.stringify,
     };
+    const build = (result) =>
+        runInNewContext(
+            jobs.build.if.replaceAll('needs.complete-baseline-alignment', 'needs.baseline'),
+            {...context, needs: {...context.needs, baseline: {result}}},
+        );
     const expression = jobs['publish-baseline-alignment'].if;
     assert.equal(runInNewContext(expression, context), true);
-    assert.equal(runInNewContext(jobs.build.if, context), false);
+    assert.equal(build('skipped'), false);
+    assert.equal(build('failure'), false);
+    assert.equal(build('success'), true);
     assert.equal(
         runInNewContext(expression, {...context, inputs: {...context.inputs, dry_run: true}}),
         false,

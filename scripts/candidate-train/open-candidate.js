@@ -73,7 +73,11 @@ async function preparationStatus(plan, request = github, currentNumber, receipt)
         assert.equal(plan.cli.sha, receipt.cliSha);
         assert.equal(plan.metapackageSha, receipt.metapackageSha);
         assert.deepEqual(plan.cohort.dependency, receipt.dependency);
-        assert.deepEqual(sourceIdentities(plan), sourceIdentities({selected: receipt.sources}));
+        const primary = plan.selected.filter(({repo}) => !plan.cohort.companions?.includes(repo));
+        assert.deepEqual(
+            sourceIdentities({selected: primary}),
+            sourceIdentities({selected: receipt.sources}),
+        );
     }
     const pulls = await pages(`/repos/${OWNER}/cli/pulls?state=open&base=master`, request);
     const active = pulls.filter((pr) => {

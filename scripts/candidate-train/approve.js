@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const {appendFileSync} = require('node:fs');
 const {OWNER, SHA, github, pages, fileAt} = require('./common');
+const {isAlignmentSource, isPreparedSource, isTrainAppSource} = require('./prepare-policy');
 const {approvalRepositories} = require('./approval-scope');
 const {baselineUnchanged, readVerifiedCandidate, verifyOpenSource} = require('./merge');
 const {APP_RECONCILE_AUTHOR, reconciliationSeed} = require('./reconcile-lock');
@@ -75,10 +76,16 @@ async function reviewTarget(item, plan, request, token, evidence) {
     const route = `/repos/${OWNER}/${item.repo}/pulls/${item.number}`;
     const pr = await request(route);
     const reconcile = pr.user?.login === APP_RECONCILE_AUTHOR && reconciliationSeed(pr);
+    const alignment = plan.cohort?.companions?.includes(item.repo);
+    const prepared = isTrainAppSource(pr) && isPreparedSource(pr);
+    if (alignment) assert.ok(isAlignmentSource(pr), 'Unexpected alignment PR author');
+    if (isAlignmentSource(pr)) assert.ok(alignment, 'Alignment PR is outside verified companions');
     assert.ok(
         reconcile ||
+            alignment ||
+            prepared ||
             (pr.user?.login === 'dependabot[bot]' && pr.head.ref.startsWith('dependabot/')),
-        'The pilot only approves native Dependabot PRs or trusted App reconciliation PRs',
+        'The pilot only approves native Dependabot PRs or trusted App dependency PRs',
     );
     assert.equal(pr.head.repo?.full_name, `${OWNER}/${item.repo}`);
     assert.equal(pr.base.repo?.full_name, `${OWNER}/${item.repo}`);
@@ -97,6 +104,11 @@ async function reviewTarget(item, plan, request, token, evidence) {
         'Only dependency manifests and lockfiles may be approved',
     );
 
+    if (alignment)
+        assert.deepEqual(
+            files.map(({filename}) => filename),
+            ['package-lock.json'],
+        );
     if (reconcile) await verifyReconciliation(pr, item, plan, request);
 
     const result = await request('/graphql', {

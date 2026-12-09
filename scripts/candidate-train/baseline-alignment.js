@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {createHash} = require('node:crypto');
-const {OWNER, github, fileAt, pages, read, write, validatePlan} = require('./common');
+const {OWNER, SHA, github, fileAt, pages, read, write, planId, validatePlan} = require('./common');
 const {assertSourceBaselines} = require('./dependency-delta');
 const {runtimeArtifacts} = require('./artifacts');
 const {lookup, sourceOwnedContexts} = require('./peer-policy');
@@ -16,9 +16,10 @@ const {
 } = require('./reconcile-lock');
 const {assess} = require('./plan');
 const {readPolicy} = require('./prepare-lock');
-const {BOT, isPreparedSource} = require('./prepare-policy');
-const {assertPreparedCI, assertPreparedDeepCI} = require('./prepare-ci');
-const {needsDeepProfile} = require('./deep-profile');
+const {isAlignmentSource} = require('./prepare-policy');
+const {declares} = require('./cohort');
+const {waitForRefreshedGroup} = require('./refresh-receipt');
+const {assertPreparedCI, hasAppGroupCI} = require('./prepare-ci');
 const {assertNoCompetingPull} = require('./prepare-plan');
 const {writePreparedPull} = require('./prepare-publish');
 
@@ -141,7 +142,12 @@ function alignConsumerLocks(plan, cli, locks, {registry, maxRisk}) {
             const mismatch = error.baselineMismatch;
             if (!mismatch || changes === MAX_EXTRA_DEPENDENCIES) throw error;
             const node = nodes.find(({repo}) => repo === mismatch.repo);
-            assert.ok(node && !plan.selected.some(({repo}) => repo === node.repo));
+            assert.ok(
+                node &&
+                    !plan.selected.some(({repo}) => repo === node.repo) &&
+                    !declares(node.manifest, plan.cohort?.dependency?.name),
+                `${mismatch.repo}: use the reconciled source PR for shared dependency consumers`,
+            );
             const current = next.get(node.repo);
             const {change, entry} = providerChange(node, current, cli, mismatch);
             if (!proposals.has(node.repo))
@@ -205,9 +211,17 @@ function render(proposals) {
         ]),
         '',
         ...(proposals.length
-            ? ['The CLI build waits for these canonical lockfiles to reach master.', '']
+            ? ['Morning will verify these lockfile PRs together with the selected group.', '']
             : ['No alignment needed.', '']),
     ].join('\n');
+}
+
+function alignmentBranch({repo, baseSha, lock}) {
+    const id = createHash('sha256')
+        .update(JSON.stringify(['baseline', repo, baseSha, lock]))
+        .digest('hex')
+        .slice(0, 24);
+    return `codex/dependency-group-alignment-${id}`;
 }
 
 async function publish(plan, report, env, request = github) {
@@ -220,8 +234,6 @@ async function publish(plan, report, env, request = github) {
 
     const reader = (route) => request(route, {token: env.GH_TOKEN});
     const app = (route, options) => request(route, {...options, token: env.TRAIN_GROUP_APP_TOKEN});
-    const botRequest = (route, options) =>
-        request(route, {...options, token: env.TRAIN_REFRESH_TOKEN});
     const [cli, meta, proposals] = await Promise.all([
         reader(`/repos/${OWNER}/cli/branches/master`),
         reader(`/repos/${OWNER}/diplodoc/branches/master`),
@@ -242,11 +254,7 @@ async function publish(plan, report, env, request = github) {
     const publications = [];
     for (const item of proposals) {
         const prefix = `/repos/${OWNER}/${item.repo}`;
-        const id = createHash('sha256')
-            .update(JSON.stringify(['baseline', item.repo, item.baseSha, item.lock]))
-            .digest('hex')
-            .slice(0, 24);
-        const branch = `codex/dependency-group-${id}`;
+        const branch = alignmentBranch(item);
         const [master, matches] = await Promise.all([
             reader(`${prefix}/branches/master`),
             pages(`${prefix}/pulls?state=all&head=${OWNER}:${encodeURIComponent(branch)}`, reader),
@@ -256,7 +264,7 @@ async function publish(plan, report, env, request = github) {
         if (matches.length) {
             const [pr] = matches;
             assert.ok(
-                pr.state === 'open' && isPreparedSource(pr) && pr.base.sha === item.baseSha,
+                pr.state === 'open' && isAlignmentSource(pr) && pr.base.sha === item.baseSha,
                 `${item.repo}: an alignment PR already exists`,
             );
             const currentLock = JSON.parse(
@@ -268,12 +276,15 @@ async function publish(plan, report, env, request = github) {
                 ['package-lock.json'],
             );
             assert.deepEqual(currentLock, item.lock);
-            publications.push({existing: pr.html_url});
+            publications.push({item, existing: pr});
             continue;
         }
 
         const workflows = await assertPreparedCI(item.repo, item.baseSha, reader);
-        if (needsDeepProfile(item)) assertPreparedDeepCI(item.repo, workflows);
+        assert.ok(
+            hasAppGroupCI(workflows),
+            `${item.repo}: deploy the reviewed App dependency workflows first`,
+        );
         const open = await pages(`${prefix}/pulls?state=open&base=master`, reader);
         const readSource = (repo, sha, file) => fileAt(repo, sha, file, reader);
         for (const {name} of item.changes)
@@ -281,13 +292,17 @@ async function publish(plan, report, env, request = github) {
         publications.push({item, branch});
     }
 
-    const bot = await botRequest('/user');
-    assert.equal(bot.login, BOT);
-    assert.ok(Number.isSafeInteger(bot.id) && bot.id > 0);
-    const urls = [];
+    const sources = [];
     for (const {existing, item, branch} of publications) {
         if (existing) {
-            urls.push(existing);
+            sources.push({
+                repo: item.repo,
+                number: existing.number,
+                sha: existing.head.sha,
+                baseSha: item.baseSha,
+                risk: item.risk,
+                profile: item.profile,
+            });
             continue;
         }
         const changes = item.changes.map(
@@ -298,22 +313,80 @@ async function publish(plan, report, env, request = github) {
             {
                 branch,
                 title: 'chore(deps): align lockfile with the frozen CLI baseline',
+                verifyAuthor: isAlignmentSource,
                 body: [
                     `Morning detected lockfile drift from CLI baseline \`${plan.cli.sha}\`.`,
                     '',
                     ...changes,
                     '',
-                    'The existing dependency declarations allow these versions. After merging this PR, update the metapackage submodules to resume the candidate train.',
+                    'The existing dependency declarations allow these versions. Morning verifies this PR together with the rest of the group.',
                 ].join('\n'),
             },
-            bot,
+            undefined,
             reader,
             app,
-            botRequest,
+            app,
         );
-        urls.push(`https://github.com/${OWNER}/${pr.repo}/pull/${pr.number}`);
+        sources.push({...pr, risk: item.risk, profile: item.profile});
     }
-    return urls;
+    return sources;
+}
+
+/** Recompute the allowable lock changes from canonical inputs; do not trust job outputs as proof. */
+async function completePlan(plan, sources, request, maxRisk) {
+    const proposals = await inspectBaselines(plan, request, maxRisk);
+    assert.deepEqual(
+        sources.map(({repo}) => repo),
+        proposals.map(({repo}) => repo),
+        'The candidate must include every proposed alignment exactly once',
+    );
+    if (!sources.length) return plan;
+
+    const companions = [];
+    for (const [index, item] of proposals.entries()) {
+        const {repo, baseSha, risk, profile} = item;
+        const {number, sha} = sources[index];
+        assert.ok(Number.isSafeInteger(number) && number > 0);
+        assert.match(sha, SHA);
+        const node = plan.graph.find((entry) => entry.repo === repo);
+        const prefix = `/repos/${OWNER}/${repo}`;
+        const route = `${prefix}/pulls/${number}`;
+        const [pr, master, files, manifest, lock] = await Promise.all([
+            request(route),
+            request(`${prefix}/branches/master`),
+            pages(`${route}/files`, request),
+            fileAt(repo, sha, 'package.json', request).then(JSON.parse),
+            fileAt(repo, sha, 'package-lock.json', request).then(JSON.parse),
+        ]);
+        assert.ok(
+            pr.number === number && isAlignmentSource(pr) && pr.state === 'open' && !pr.draft,
+        );
+        assert.equal(pr.head.sha, sha);
+        assert.equal(pr.head.ref, alignmentBranch(item));
+        assert.equal(pr.base.sha, baseSha);
+        assert.equal(master.commit.sha, baseSha);
+        assert.deepEqual(
+            files.map(({filename, status}) => ({filename, status})),
+            [{filename: 'package-lock.json', status: 'modified'}],
+        );
+        assert.deepEqual(manifest, node.manifest);
+        assert.deepEqual(lock, item.lock, `${repo}#${number}: alignment lock changed`);
+        companions.push({repo, number, sha, baseSha, manifest, risk, profile});
+    }
+
+    const selected = [...plan.selected, ...companions].sort((a, b) => a.repo.localeCompare(b.repo));
+    const graph = plan.graph.map((node) => {
+        const companion = companions.find(({repo}) => repo === node.repo);
+        return companion ? {...node, sha: companion.sha} : node;
+    });
+    const cohort = {
+        ...plan.cohort,
+        requests: selected.map(({repo, number}) => ({repo, number})),
+        companions: companions.map(({repo}) => repo),
+    };
+    const result = {...plan, graph, selected, cohort};
+    result.id = planId(result);
+    return validatePlan(result);
 }
 
 async function main(env) {
@@ -321,11 +394,23 @@ async function main(env) {
     const maxRisk = env.DEPENDENCY_TRAIN_MAX_RISK || 'low';
     const path = 'dependency-baseline-alignment.json';
     if (process.argv[2] === 'publish') {
-        const urls = await publish(plan, read(path), env);
+        const sources = await publish(plan, read(path), env);
         fs.appendFileSync(
             env.GITHUB_STEP_SUMMARY,
-            urls.map((url) => `- Baseline alignment: ${url}\n`).join(''),
+            sources
+                .map(
+                    ({repo, number}) =>
+                        `- Baseline alignment: https://github.com/${OWNER}/${repo}/pull/${number}\n`,
+                )
+                .join(''),
         );
+        fs.appendFileSync(env.GITHUB_OUTPUT, `sources=${JSON.stringify(sources)}\n`);
+        return;
+    }
+    if (process.argv[2] === 'complete') {
+        const sources = JSON.parse(env.DEPENDENCY_TRAIN_ALIGNMENT_SOURCES);
+        await waitForRefreshedGroup({sources}, github, env.GH_TOKEN);
+        write('train-plan.json', await completePlan(plan, sources, github, maxRisk));
         return;
     }
     const proposals = await inspectBaselines(plan, github, maxRisk);
@@ -343,4 +428,4 @@ if (require.main === module)
         process.exitCode = 1;
     });
 
-module.exports = {alignConsumerLocks, inspectBaselines};
+module.exports = {completePlan, alignConsumerLocks, inspectBaselines};

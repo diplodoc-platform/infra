@@ -6,7 +6,7 @@ const {OWNER, REPO, SHA, github, pages, fileAt, read} = require('./common');
 const {planTrain} = require('./plan');
 const {applyRefresh, refreshOptions} = require('./refresh');
 const {BOT, preparedBranch, isPreparedSource} = require('./prepare-policy');
-const {assertPreparedCI, assertPreparedDeepCI} = require('./prepare-ci');
+const {assertPreparedCI, assertPreparedDeepCI, hasAppGroupCI} = require('./prepare-ci');
 const {needsDeepProfile} = require('./deep-profile');
 const {assertNoCompetingPull} = require('./prepare-plan');
 const {readPolicy, canonicalInputs, validateProposal} = require('./prepare-lock');
@@ -19,7 +19,7 @@ async function currentMaster(request, {repo, baseSha}) {
 
 async function publishLock(item, {dependency, pinSeed}, bot, request, appRequest, botRequest) {
     const prefix = `/repos/${OWNER}/${item.repo}`;
-    const branch = preparedBranch(dependency);
+    const branch = preparedBranch(dependency, !bot);
     await currentMaster(request, item);
     const competing = await pages(`${prefix}/pulls?state=open&base=master`, request);
     const readSource = (repo, sha, file) => fileAt(repo, sha, file, request);
@@ -51,7 +51,7 @@ async function publishLock(item, {dependency, pinSeed}, bot, request, appRequest
 
 async function writePreparedPull(
     item,
-    {branch, title, body},
+    {branch, title, body, verifyAuthor = isPreparedSource},
     bot,
     request,
     appRequest,
@@ -96,7 +96,9 @@ async function writePreparedPull(
             message: title,
             tree: tree.sha,
             parents: [item.baseSha],
-            author: {name: BOT, email: `${bot.id}+${BOT}@users.noreply.github.com`},
+            ...(bot
+                ? {author: {name: BOT, email: `${bot.id}+${BOT}@users.noreply.github.com`}}
+                : {}),
         },
     });
     let head = commit.sha;
@@ -130,7 +132,7 @@ async function writePreparedPull(
             body,
         },
     });
-    assert.ok(isPreparedSource(pr));
+    assert.ok(verifyAuthor(pr));
     assert.equal(pr.head.ref, branch);
     assert.equal(pr.head.sha, head);
     assert.equal(pr.head.repo?.full_name, `${OWNER}/${item.repo}`);
@@ -159,6 +161,7 @@ async function publishPreparation(plan, locks, env, request = github, hooks = {}
     assert.equal(env.DEPENDENCY_TRAIN_MISSING_REPOS, group.missing.map(({repo}) => repo).join(','));
     const registry = readPolicy();
     const assessments = [];
+    const appAuthored = [];
     for (const [i, item] of locks.entries()) {
         assert.match(item.repo, REPO);
         assert.match(item.baseSha, SHA);
@@ -180,6 +183,7 @@ async function publishPreparation(plan, locks, env, request = github, hooks = {}
             assertPreparedDeepCI(item.repo, workflowTree);
         }
         assessments.push(assessment);
+        appAuthored.push(hasAppGroupCI(workflowTree));
     }
 
     const bot = await botRequest('/user');
@@ -192,7 +196,14 @@ async function publishPreparation(plan, locks, env, request = github, hooks = {}
           )
         : [];
     for (const [index, item] of locks.entries()) {
-        const source = await publishLock(item, group, bot, reader, appRequest, botRequest);
+        const source = await publishLock(
+            item,
+            group,
+            appAuthored[index] ? undefined : bot,
+            reader,
+            appRequest,
+            appAuthored[index] ? appRequest : botRequest,
+        );
         const {maxRisk: risk, verificationProfile: profile} = assessments[index];
         sources.push({...source, risk, profile});
         report(`Opened https://github.com/${OWNER}/${item.repo}/pull/${source.number}`);

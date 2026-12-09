@@ -64,6 +64,7 @@ function validateCohort(plan) {
         [
             ...(cohort.dependency ? ['dependency'] : []),
             ...(cohort.baseline ? ['baseline'] : []),
+            ...(cohort.companions ? ['companions'] : []),
             'requests',
         ].sort(),
     );
@@ -99,20 +100,52 @@ function validateCohort(plan) {
             assert.match(item.sha, /^[a-f0-9]{40}$/);
             assert.equal(graph.find((node) => node.repo === item.repo)?.sha, item.sha);
         }
+        const companions = cohort.companions || [];
+        assert.ok(Array.isArray(companions) && companions.length <= 5);
+        assert.deepEqual(companions, [...new Set(companions)].sort());
+        for (const repo of companions) {
+            assert.ok(
+                requests.some((item) => item.repo === repo) &&
+                    !declares(graph.find((item) => item.repo === repo).manifest, name),
+                'A companion must be a selected non-consumer of the shared dependency',
+            );
+        }
         const consumers = graph.filter(
             (node) => !['cli', 'vsc'].includes(node.repo) && declares(node.manifest, name),
         );
         assert.deepEqual(
             consumers.map((node) => node.repo).sort(),
-            [...requests, ...baseline].map((node) => node.repo).sort(),
+            [...requests, ...baseline]
+                .map((node) => node.repo)
+                .filter((repo) => !companions.includes(repo))
+                .sort(),
             'Include every registered consumer of the cohort dependency (CLI and VSC excluded)',
         );
-    } else
+    } else {
+        assert.equal(cohort.companions, undefined, 'Companions require an exact shared dependency');
         assert.equal(
             cohort.baseline,
             undefined,
             'Baseline consumers require an exact shared dependency',
         );
+    }
 }
 
-module.exports = {MAX_COHORT_SIZE, PACKAGE, parseCohort, cohortIdentity, validateCohort, declares};
+function sharedDependencyFor(plan, repo) {
+    if (
+        plan.cohort?.dependency &&
+        !plan.cohort.companions?.includes(repo) &&
+        plan.selected.some((item) => item.repo === repo)
+    )
+        return plan.cohort.dependency;
+}
+
+module.exports = {
+    sharedDependencyFor,
+    MAX_COHORT_SIZE,
+    PACKAGE,
+    parseCohort,
+    cohortIdentity,
+    validateCohort,
+    declares,
+};
