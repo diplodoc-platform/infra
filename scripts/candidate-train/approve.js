@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const {appendFileSync} = require('node:fs');
 const {OWNER, SHA, github, pages, fileAt} = require('./common');
-const {isAlignmentSource, isPreparedSource, isTrainAppSource} = require('./prepare-policy');
+const {BOT, isPreparedSource} = require('./prepare-policy');
 const {approvalRepositories} = require('./approval-scope');
 const {baselineUnchanged, readVerifiedCandidate, verifyOpenSource} = require('./merge');
 const {APP_RECONCILE_AUTHOR, reconciliationSeed} = require('./reconcile-lock');
@@ -11,7 +11,6 @@ const {readReconciledInput} = require('./reconcile-source');
 const {fetchCheckRuns, fetchRequiredChecks} = require('../auto-merge');
 const {groupRisk, riskWeight} = require('./risk');
 
-const BOT = 'diplodoc-bot';
 const CLI = `/repos/${OWNER}/cli`;
 
 async function verifiedApproval(env, request, evidence) {
@@ -77,15 +76,13 @@ async function reviewTarget(item, plan, request, token, evidence) {
     const pr = await request(route);
     const reconcile = pr.user?.login === APP_RECONCILE_AUTHOR && reconciliationSeed(pr);
     const alignment = plan.cohort?.companions?.includes(item.repo);
-    const prepared = isTrainAppSource(pr) && isPreparedSource(pr);
-    if (alignment) assert.ok(isAlignmentSource(pr), 'Unexpected alignment PR author');
-    if (isAlignmentSource(pr)) assert.ok(alignment, 'Alignment PR is outside verified companions');
+    const prepared = isPreparedSource(pr);
+    if (alignment) assert.ok(prepared, 'Unexpected alignment PR author');
     assert.ok(
         reconcile ||
-            alignment ||
             prepared ||
             (pr.user?.login === 'dependabot[bot]' && pr.head.ref.startsWith('dependabot/')),
-        'The pilot only approves native Dependabot PRs or trusted App dependency PRs',
+        'The pilot only approves native Dependabot PRs or trusted App reconciliation PRs',
     );
     assert.equal(pr.head.repo?.full_name, `${OWNER}/${item.repo}`);
     assert.equal(pr.base.repo?.full_name, `${OWNER}/${item.repo}`);
@@ -127,6 +124,9 @@ async function reviewTarget(item, plan, request, token, evidence) {
         'A reviewer requested changes or review state is unavailable',
     );
 
+    // GitHub cannot accept an approval from the author. Keep the merge gate's review requirement.
+    if (prepared) return {route, skippedSelfReview: true};
+
     const reviews = await pages(`${route}/reviews`, request);
     const previous = reviews
         .filter(
@@ -166,13 +166,17 @@ async function approveVerified(
     for (const item of plan.selected) {
         await verifiedApproval(env, request, evidence);
         await baselineUnchanged(plan, request);
-        const {route, alreadyApproved} = await reviewTarget(
+        const {route, alreadyApproved, skippedSelfReview} = await reviewTarget(
             item,
             plan,
             request,
             env.GH_TOKEN,
             evidence,
         );
+        if (skippedSelfReview) {
+            results.push({repo: item.repo, number: item.number, sha: item.sha, skippedSelfReview});
+            continue;
+        }
         if (!alreadyApproved) {
             const review = await botRequest(`${route}/reviews`, {
                 method: 'POST',
@@ -205,8 +209,8 @@ async function main(mode, env) {
             env.GITHUB_STEP_SUMMARY,
             result
                 .map(
-                    ({repo, number, sha, alreadyApproved}) =>
-                        `- ${repo}#${number} @ \`${sha}\`: ${alreadyApproved ? 'already approved' : 'approved'}\n`,
+                    ({repo, number, sha, alreadyApproved, skippedSelfReview}) =>
+                        `- ${repo}#${number} @ \`${sha}\`: ${skippedSelfReview ? 'self-review skipped' : alreadyApproved ? 'already approved' : 'approved'}\n`,
                 )
                 .join(''),
         );

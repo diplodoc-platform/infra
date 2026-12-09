@@ -64,6 +64,20 @@ test('approved train reviews exact Dependabot heads only once', async () => {
     assert.ok(writes.every((route) => route.endsWith('/reviews')));
 });
 
+test('prepared bot PRs keep their separate review while native Dependabot PRs are approved', async () => {
+    const {f, run, writes} = approvalFixture();
+    const pr = f.pulls.get('beta');
+    pr.user.login = 'diplodoc-bot';
+    pr.base.repo.name = 'beta';
+    pr.head.ref = `codex/dependency-group-${'a'.repeat(24)}`;
+    const results = await run();
+
+    assert.equal(results[1].repo, 'beta');
+    assert.equal(results[1].skippedSelfReview, true);
+    assert.equal(writes.length, 1);
+    assert.match(writes[0], /\/alpha\/pulls\/\d+\/reviews$/);
+});
+
 test('all approves a verified group of supported repositories', async () => {
     const {run, writes} = approvalFixture('all');
 

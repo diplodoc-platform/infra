@@ -627,9 +627,11 @@ change must preserve the consumer's declared Node range.
 
 The `dependency-baseline-alignment` artifact contains the exact lockfile proposals.
 From trusted infra master with preparation enabled, Morning can open one lock-only
-App PR per affected repository after validating its reviewed App workflows.
+PR per affected repository as `diplodoc-bot` after validating its reviewed workflows.
 It waits for exact-head CI and includes the PRs in the same CLI candidate.
 The publisher reconstructs the companion lockfiles from the frozen baseline.
+The approval workflow skips self-reviews and checks the rest of the group.
+Any required review on a `diplodoc-bot` PR comes from a different reviewer.
 Preview, approval and Merge candidates use the same complete list. If the repository
 already has a selected source, reconciliation must put the combined change in that
 one source PR. An unresolved conflict blocks the group before a merge.

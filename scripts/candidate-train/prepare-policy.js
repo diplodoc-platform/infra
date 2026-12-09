@@ -8,45 +8,22 @@ const {satisfiesStable} = require('./peer-range');
 const {filterEntriesForRepo} = require('../generate-dependency-policy');
 
 const BOT = 'diplodoc-bot';
-const APP = 'diplodoc-app[bot]';
-const APP_ID = 238451397;
 const BRANCH_PREFIX = 'codex/dependency-group-';
 const SECTIONS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
 const STABLE = /^\d+\.\d+\.\d+$/;
 
-function preparedBranch({name, version}, app = false) {
+function preparedBranch({name, version}) {
     assert.match(name, PACKAGE);
     assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
     const id = createHash('sha256').update(`${name}@${version}`).digest('hex').slice(0, 24);
-    return BRANCH_PREFIX + (app ? 'prepared-' : '') + id;
-}
-
-function isTrainAppSource(pr) {
-    return (
-        pr.user?.login === APP &&
-        pr.user?.id === APP_ID &&
-        pr.base?.ref === 'master' &&
-        pr.base?.repo?.full_name === `${OWNER}/${pr.base?.repo?.name}` &&
-        pr.head?.repo?.full_name === pr.base.repo.full_name
-    );
+    return BRANCH_PREFIX + id;
 }
 
 function isPreparedSource(pr) {
-    const branch = pr.head?.ref || '';
-    if (isTrainAppSource(pr)) {
-        return /^codex\/dependency-group-prepared-[a-f0-9]{24}$/.test(branch);
-    }
     return (
         pr.user?.login === BOT &&
         pr.head?.repo?.full_name === `${OWNER}/${pr.base?.repo?.name}` &&
-        /^codex\/dependency-group-[a-f0-9]{24}$/.test(branch)
-    );
-}
-
-function isAlignmentSource(pr) {
-    return (
-        isTrainAppSource(pr) &&
-        /^codex\/dependency-group-alignment-[a-f0-9]{24}$/.test(pr.head?.ref || '')
+        /^codex\/dependency-group-[a-f0-9]{24}$/.test(pr.head?.ref || '')
     );
 }
 
@@ -139,8 +116,6 @@ function touchesInput(before, after, oldLock, newLock, name) {
 }
 
 module.exports = {
-    isTrainAppSource,
-    isAlignmentSource,
     BOT,
     preparedBranch,
     isPreparedSource,
