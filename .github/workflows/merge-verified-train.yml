@@ -65,6 +65,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.candidate-reader.outputs.token }}
           CANDIDATE_PR: ${{ inputs.candidate_pr }}
+          REQUEST_CHECK_ID: ${{ inputs.request_check_id }}
+          REQUEST_ACTION: ${{ inputs.dry_run && 'preview' || 'merge' }}
         run: node scripts/candidate-train/merge.js inventory
       - id: reader
         uses: actions/create-github-app-token@v3

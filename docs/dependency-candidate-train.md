@@ -357,12 +357,21 @@ for the current run. Morning's exact `risk_level` input controls selection for t
 preparation run; it does not override the merge ceiling. Preview remains available
 for groups above the ceiling.
 
-The workflow accepts only a complete shared-dependency schema 2 group and the latest
-successful Internal Check from `diplodoc-app` on the unchanged CLI candidate head.
+The workflow accepts only a complete shared-dependency schema 2 group verified by the
+latest Internal Check from `diplodoc-app` on the unchanged CLI candidate head.
 The check must carry `DEPENDENCY_TRAIN_VERDICT_V1`, binding plan/proof hashes, tooling,
 CLI base, every source SHA/base and the private verifier's installed/document evidence.
 A generic green, another App, an older successful attempt behind a newer pending or
 failed attempt, or an absent/skipped document badge cannot authorize a merge.
+
+**Merge after failure** is a separate manual button for a verified Arcadia document
+build failure. The internal verifier must confirm successful CLI preparation, build and
+publication, plus a completed check read for the published document PR. Its failed
+`ci/build` must be the only unsuccessful required document check. Internal Check stays
+red. The App binds the operator's button request to that failed check and exact train.
+The same source SHA, baseline, required CI, approval and risk gates apply. The regular
+merge button, slash command, direct dispatch and automatic approvals still require a
+successful Internal Check.
 
 The preview first obtains a CLI-only read token to verify the canonical group, then
 an explicitly read-only token scoped to its sources, CLI, infra and the metapackage.

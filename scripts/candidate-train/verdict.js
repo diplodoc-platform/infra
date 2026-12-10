@@ -9,7 +9,13 @@ const sources = (plan) =>
     plan.selected.map(({repo, number, sha, baseSha}) => ({repo, number, sha, baseSha}));
 
 /** Only the App's latest attempt may authorize merging the exact frozen group. */
-function verifiedVerdict(checks, candidate, planBytes, proofBytes) {
+function verifiedVerdict(
+    checks,
+    candidate,
+    planBytes,
+    proofBytes,
+    {allowDocumentFailure = false} = {},
+) {
     const plan = validatePlan(JSON.parse(planBytes));
     const proof = JSON.parse(proofBytes);
     assert.equal(proof.schema, 3, 'Frozen installed trees are required for a merge verdict');
@@ -24,7 +30,11 @@ function verifiedVerdict(checks, candidate, planBytes, proofBytes) {
     const latest = attempts[0];
     assert.ok(latest, 'Missing trusted Internal Check');
     assert.equal(latest.status, 'completed', 'Latest Internal Check is not complete');
-    assert.equal(latest.conclusion, 'success', 'Latest Internal Check did not succeed');
+    const documentFailure = latest.conclusion === 'failure' && allowDocumentFailure;
+    assert.ok(
+        latest.conclusion === 'success' || documentFailure,
+        'Latest Internal Check did not succeed',
+    );
     const text = latest.output?.text || '';
     assert.ok(text.length <= 128 * 1024, 'Oversized verification output');
     const marker = `\n${VERDICT_MARKER}\n`;
@@ -52,15 +62,13 @@ function verifiedVerdict(checks, candidate, planBytes, proofBytes) {
     assert.equal(proof.toolSha, plan.toolSha);
     assert.equal(proof.cliBaseSha, plan.cli.sha);
     assert.deepEqual(verdict.sources, sources(plan));
-    assert.deepEqual(Object.keys(verdict.evidence).sort(), [
-        'documents',
-        'installed',
-        'launch',
-        'version',
-    ]);
-    assert.equal(verdict.evidence.version, 1);
-    assert.equal(verdict.evidence.documents, true);
-    assert.equal(verdict.evidence.installed, true);
+    assert.deepEqual(verdict.evidence, {
+        version: documentFailure ? 2 : 1,
+        launch: verdict.evidence?.launch,
+        installed: true,
+        documents: !documentFailure,
+        ...(documentFailure ? {failure: 'document-build'} : {}),
+    });
     assert.ok(Number.isSafeInteger(verdict.evidence.launch) && verdict.evidence.launch > 0);
     return {plan, verdict, checkId: latest.id};
 }

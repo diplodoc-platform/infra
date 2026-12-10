@@ -10,6 +10,14 @@ const REQUEST_CHECK_NAME = 'Dependency train request';
 const REQUEST_TTL_MS = 60 * 60 * 1000;
 const LOGIN = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i;
 
+function acceptsDocumentFailure(env) {
+    return (
+        env.GITHUB_ACTOR === CONTROL_APP_ACTOR &&
+        env.REQUEST_ACTION === 'merge' &&
+        /^[1-9][0-9]*$/.test(env.REQUEST_CHECK_ID || '')
+    );
+}
+
 /** Permission evidence comes from GitHub now, not a caller-supplied association or role. */
 async function requireOperatorWrite(repo, operator, request) {
     assert.match(operator.login, LOGIN);
@@ -89,6 +97,12 @@ function validateControlReceipt(check, verified, expectedAction, now = Date.now(
 }
 
 async function authorizeControl(env, verified, request) {
+    const documentFailure = verified.verdict.evidence?.documents === false;
+    if (documentFailure)
+        assert.ok(
+            acceptsDocumentFailure(env),
+            'Document build failure requires the dedicated human button',
+        );
     let operator;
     if (env.REQUEST_CHECK_ID) {
         assert.equal(
@@ -102,7 +116,8 @@ async function authorizeControl(env, verified, request) {
         if (env.DEPENDENCY_TRAIN_MERGE_APPROVED === 'true')
             assert.equal(env.REQUEST_ACTION, 'merge');
         const check = await request(`/repos/${OWNER}/cli/check-runs/${env.REQUEST_CHECK_ID}`);
-        operator = validateControlReceipt(check, verified, env.REQUEST_ACTION).operator;
+        const action = documentFailure ? 'merge-after-failure' : env.REQUEST_ACTION;
+        operator = validateControlReceipt(check, verified, action).operator;
     } else {
         assert.ok(
             env.GITHUB_ACTOR &&
@@ -125,5 +140,6 @@ module.exports = {
     REQUEST_TTL_MS,
     requireOperatorWrite,
     validateControlReceipt,
+    acceptsDocumentFailure,
     authorizeControl,
 };

@@ -10,12 +10,16 @@ const {groupRisk, riskWeight} = require('./risk');
 const {requireDeepProfile} = require('./deep-profile');
 const {verifyManualTestpack} = require('./manual-testpack');
 const {verifiedVerdict} = require('./verdict');
-const {authorizeControl, requireOperatorWrite} = require('./control-authorization');
+const {
+    acceptsDocumentFailure,
+    authorizeControl,
+    requireOperatorWrite,
+} = require('./control-authorization');
 const {packageRegistrationsAt} = require('./metapackage');
 const {selectMergeMethod, rebaseTrees, verifyRebase} = require('./merge-method');
 const {candidateFile} = require('./open-candidate');
 
-async function readVerifiedCandidate(number, request, token, readChecks = fetchCheckRuns) {
+async function readVerifiedCandidate(number, request, token, readChecks = fetchCheckRuns, options) {
     assert.ok(Number.isSafeInteger(number) && number > 0);
     const pr = await request(`/repos/${OWNER}/cli/pulls/${number}`);
     assert.equal(pr.user?.login, 'diplodoc-bot');
@@ -30,7 +34,7 @@ async function readVerifiedCandidate(number, request, token, readChecks = fetchC
         candidateFile(candidate.sha, 'proof.json', request),
         readChecks(token, OWNER, 'cli', candidate.sha),
     ]);
-    const verified = verifiedVerdict(checks.check_runs, candidate, planBytes, proofBytes);
+    const verified = verifiedVerdict(checks.check_runs, candidate, planBytes, proofBytes, options);
     assert.ok(
         verified.plan.schema === 2 && verified.plan.cohort?.dependency,
         'The merge entrypoint requires a complete coordinated dependency group',
@@ -181,11 +185,13 @@ async function mergeTrain(
     );
     const live = env.DEPENDENCY_TRAIN_MERGE_APPROVED === 'true';
     const evidenceToken = env.GH_READ_TOKEN || env.GH_TOKEN;
+    const verificationOptions = {allowDocumentFailure: acceptsDocumentFailure(env)};
     const verified = await readVerifiedCandidate(
         Number(env.CANDIDATE_PR),
         request,
         evidenceToken,
         evidence.fetchCheckRuns,
+        verificationOptions,
     );
     const {plan, candidate} = verified;
     const operator = await authorizeControl(env, verified, request);
@@ -198,6 +204,7 @@ async function mergeTrain(
         candidate,
         checkId: verified.checkId,
         operator,
+        ...(verified.verdict.evidence.documents ? {} : {documentFailureWaived: true}),
         ...(env.REQUEST_CHECK_ID ? {requestCheckId: Number(env.REQUEST_CHECK_ID)} : {}),
         dryRun: !live,
         sources: [],
@@ -243,6 +250,7 @@ async function mergeTrain(
                 request,
                 evidenceToken,
                 evidence.fetchCheckRuns,
+                verificationOptions,
             );
             await authorizeControl(env, current, request);
             assert.deepEqual(current.candidate, candidate, 'Candidate changed during the merge');
@@ -308,6 +316,8 @@ async function inventory(env = process.env) {
         Number(env.CANDIDATE_PR),
         (route, options) => github(route, {token: env.GH_TOKEN, ...options}),
         env.GH_TOKEN,
+        fetchCheckRuns,
+        {allowDocumentFailure: acceptsDocumentFailure(env)},
     );
     const repositories = [
         ...new Set([...verified.plan.selected.map((source) => source.repo), 'cli']),
