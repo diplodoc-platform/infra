@@ -16,6 +16,13 @@ Infrastructure-only repositories require their own verification paths.
 An explicit comma-separated allowlist remains valid without the old
 three-repository limit.
 
+Direct Dependabot updates in CLI use their original PR. Run Morning with
+`repositories: cli` and optionally `pr_number` to see its current base, source
+SHA and Internal Check readiness. Runs for `all` show the same information next
+to the downstream train. The CLI lane is read-only. An authorized contributor
+starts the existing Internal Check on the original PR. A linked check or a
+generic successful status is not a coordinated train verdict.
+
 The model includes ordinary runtime dependencies, client asset build inputs,
 and six packages bundled or copied during CLI build: latex, mermaid, openapi,
 page-constructor, search and yfmlint. It does not treat every development tool

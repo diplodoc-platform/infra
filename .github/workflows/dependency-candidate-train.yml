@@ -75,9 +75,42 @@ env:
   DEPENDENCY_TRAIN_TESTPACK_RUNS: ${{ github.event_name == 'workflow_dispatch' && inputs.testpack_runs || '' }}
 
 jobs:
+  direct-cli:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.repositories == 'cli') ||
+      (github.event_name == 'workflow_dispatch' && inputs.cohort_prs == '' &&
+       inputs.cohort_dependency == '' && inputs.target == '' && inputs.proposal_target == '' &&
+       inputs.testpack_runs == '' && inputs.wave == 1 &&
+       (inputs.repositories || vars.DEPENDENCY_TRAIN_REPOSITORIES) == 'all' && inputs.pr_number == 0) ||
+      (github.event_name == 'schedule' && vars.DEPENDENCY_TRAIN_REPOSITORIES == 'all' &&
+       vars.DEPENDENCY_CANDIDATE_TRAIN_ENABLED == 'true' &&
+       vars.DEPENDENCY_TRAIN_AUTOMATIC_GROUPS_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      checks: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: diplodoc-platform/setup-node-action@v1
+        with:
+          node-version: ${{ vars.NODE_VERSION || '24' }}
+          cache: ''
+          run-install: 'false'
+      - run: npm ci --ignore-scripts
+      - name: Review the original CLI PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPENDENCY_TRAIN_PROPOSAL_TARGET: ${{ inputs.proposal_target }}
+        run: node scripts/candidate-train/direct-cli.js
+
   discover:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && inputs.repositories != 'cli') ||
       (github.event_name == 'schedule' && vars.DEPENDENCY_CANDIDATE_TRAIN_ENABLED == 'true' && vars.DEPENDENCY_TRAIN_AUTOMATIC_GROUPS_ENABLED == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 15
