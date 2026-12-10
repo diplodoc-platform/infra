@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const {sharedDependencyFor} = require('./cohort');
+const {sharedDependenciesFor} = require('./cohort');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -393,13 +393,14 @@ function cloneAt(node, destination) {
 
 /** Check the common build input and its canonical tree, including dev-only inputs. */
 function verifyCohortInput(plan, node, lock, directory) {
-    const dependency = sharedDependencyFor(plan, node.repo);
-    if (!dependency) return;
-    assert.equal(
-        lock.packages[`node_modules/${dependency.name}`]?.version,
-        dependency.version,
-        'Canonical cohort input changed',
-    );
+    const targets = sharedDependenciesFor(plan, node.repo);
+    if (!targets.length) return;
+    for (const {name, version} of targets)
+        assert.equal(
+            lock.packages[`node_modules/${name}`]?.version,
+            version,
+            `Canonical cohort input changed: ${name}`,
+        );
     verifyLockedTree(
         directory,
         directory,
@@ -407,7 +408,11 @@ function verifyCohortInput(plan, node, lock, directory) {
             ...lock,
             packages: {
                 ...lock.packages,
-                '': {dependencies: {[dependency.name]: dependency.version}},
+                '': {
+                    dependencies: Object.fromEntries(
+                        targets.map(({name, version}) => [name, version]),
+                    ),
+                },
             },
         },
         new Set(),

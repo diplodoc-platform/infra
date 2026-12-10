@@ -17,7 +17,7 @@ const {
 const {assess} = require('./plan');
 const {readPolicy} = require('./prepare-lock');
 const {BOT, isPreparedSource} = require('./prepare-policy');
-const {declares} = require('./cohort');
+const {declares, dependencyTargets} = require('./cohort');
 const {waitForRefreshedGroup} = require('./refresh-receipt');
 const {assertPreparedCI, assertPreparedDeepCI} = require('./prepare-ci');
 const {needsDeepProfile} = require('./deep-profile');
@@ -146,7 +146,12 @@ function alignConsumerLocks(plan, cli, locks, {registry, maxRisk}) {
             assert.ok(
                 node &&
                     !plan.selected.some(({repo}) => repo === node.repo) &&
-                    !declares(node.manifest, plan.cohort?.dependency?.name),
+                    !(
+                        plan.cohort?.dependency &&
+                        dependencyTargets(plan.cohort.dependency).some(({name}) =>
+                            declares(node.manifest, name),
+                        )
+                    ),
                 `${mismatch.repo}: use the reconciled source PR for shared dependency consumers`,
             );
             const current = next.get(node.repo);

@@ -12,6 +12,43 @@ const DEPENDENCY_SECTIONS = [
 ];
 const PACKAGE = /^(?:@[a-z0-9][a-z0-9-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const VERSION = /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/;
+const LINKED_FAMILIES = [
+    ['react', 'react-dom', '@types/react', '@types/react-dom'],
+    ['lodash', '@types/lodash'],
+];
+
+function linkedFamily(names) {
+    return LINKED_FAMILIES.some((family) => names.every((name) => family.includes(name)));
+}
+
+function dependencyTargets(dependency) {
+    const {name, version, related = []} = dependency;
+    return [{name, version}, ...related];
+}
+
+function validateDependencyTargets(dependency) {
+    assert.deepEqual(Object.keys(dependency).sort(), [
+        'name',
+        ...(dependency.related ? ['related'] : []),
+        'version',
+    ]);
+    const targets = dependencyTargets(dependency);
+    const names = targets.map((target) => target.name);
+    for (const target of targets) {
+        assert.deepEqual(Object.keys(target).sort(), ['name', 'version']);
+        assert.match(target.name, PACKAGE);
+        assert.match(target.version, VERSION, 'Missing stable exact cohort dependency version');
+    }
+    if (dependency.related) {
+        assert.ok(targets.length >= 2 && linkedFamily(names), 'Unrelated direct dependencies');
+        assert.deepEqual(
+            names,
+            [...new Set(names)].sort(),
+            'Linked dependencies must be canonical',
+        );
+    }
+    return targets;
+}
 
 /** Parse an operator-selected group; never combine unreviewed branches in one repository. */
 function parseCohort(value) {
@@ -81,10 +118,8 @@ function validateCohort(plan) {
         assertRiskProfile(node.risk, node.profile);
     }
     if (cohort.dependency) {
-        const {name, version} = cohort.dependency;
-        assert.deepEqual(Object.keys(cohort.dependency).sort(), ['name', 'version']);
-        assert.match(name, PACKAGE);
-        assert.match(version, VERSION, 'Missing stable exact cohort dependency version');
+        const targets = validateDependencyTargets(cohort.dependency);
+        const consumes = (node) => targets.some(({name}) => declares(node.manifest, name));
         const baseline = cohort.baseline || [];
         assert.ok(Array.isArray(baseline) && baseline.length <= MAX_COHORT_SIZE);
         assert.deepEqual(
@@ -106,12 +141,12 @@ function validateCohort(plan) {
         for (const repo of companions) {
             assert.ok(
                 requests.some((item) => item.repo === repo) &&
-                    !declares(graph.find((item) => item.repo === repo).manifest, name),
+                    !consumes(graph.find((item) => item.repo === repo)),
                 'A companion must be a selected non-consumer of the shared dependency',
             );
         }
         const consumers = graph.filter(
-            (node) => !['cli', 'vsc'].includes(node.repo) && declares(node.manifest, name),
+            (node) => !['cli', 'vsc'].includes(node.repo) && consumes(node),
         );
         assert.deepEqual(
             consumers.map((node) => node.repo).sort(),
@@ -131,17 +166,19 @@ function validateCohort(plan) {
     }
 }
 
-function sharedDependencyFor(plan, repo) {
-    if (
-        plan.cohort?.dependency &&
-        !plan.cohort.companions?.includes(repo) &&
-        plan.selected.some((item) => item.repo === repo)
-    )
-        return plan.cohort.dependency;
+function sharedDependenciesFor(plan, repo) {
+    const node = plan.selected.find((item) => item.repo === repo);
+    if (!plan.cohort?.dependency || plan.cohort.companions?.includes(repo) || !node) return [];
+    const dependency = plan.cohort.dependency;
+    const targets = dependencyTargets(dependency);
+    return dependency.related ? targets.filter(({name}) => declares(node.manifest, name)) : targets;
 }
 
 module.exports = {
-    sharedDependencyFor,
+    sharedDependenciesFor,
+    dependencyTargets,
+    validateDependencyTargets,
+    linkedFamily,
     MAX_COHORT_SIZE,
     PACKAGE,
     parseCohort,

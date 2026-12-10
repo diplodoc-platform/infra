@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const {sharedDependencyFor} = require('./cohort');
+const {sharedDependenciesFor} = require('./cohort');
 const {createHash} = require('node:crypto');
 const {buildOrder} = require('./common');
 const {buildEdges, CLI_BUNDLED_INPUTS, MODELED_RUNTIME_INPUTS, optInExtension} = require('./model');
@@ -64,11 +64,12 @@ function buildReceipts(plan, locks, hashes) {
                 archiveSha256,
                 inputs,
             };
-            const dependency = sharedDependencyFor(plan, node.repo);
-            if (dependency) {
-                const {name, version} = dependency;
+            const targets = sharedDependenciesFor(plan, node.repo);
+            for (const {name, version} of targets)
                 assert.equal(lock.packages[`node_modules/${name}`]?.version, version);
-                receipt.cohortInput = {name, version};
+            if (targets.length) {
+                if (plan.cohort.dependency.related) receipt.cohortInputs = targets;
+                else receipt.cohortInput = targets[0];
             }
             built.set(node.manifest.name, {repo: node.repo, sourceSha: node.sha, archiveSha256});
             return receipt;

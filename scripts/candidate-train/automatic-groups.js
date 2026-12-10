@@ -1,11 +1,11 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const {declares} = require('./cohort');
+const {declares, dependencyTargets, linkedFamily, validateDependencyTargets} = require('./cohort');
 const {groupRisk, riskWeight} = require('./risk');
 
 /** A group updates one direct input; unrelated lock changes still pass the full policy check. */
-function changedInput(before, after, oldLock, newLock) {
+function changedInput(before, after, oldLock, newLock, linked = false) {
     const names = new Set();
     for (const section of [
         'dependencies',
@@ -26,19 +26,28 @@ function changedInput(before, after, oldLock, newLock) {
         names.size,
         'Automatic groups cannot select a transitive-only update (no changed direct dependency)',
     );
-    assert.equal(names.size, 1, 'Automatic groups require exactly one changed direct dependency');
-    const [name] = names;
-    const version = newLock.packages[`node_modules/${name}`]?.version;
-    assert.match(
-        version || '',
-        /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/,
-        'Automatic groups require one stable exact input version',
+    assert.ok(
+        names.size === 1 || (linked && linkedFamily([...names])),
+        'Automatic groups require exactly one changed direct dependency or a supported linked family',
     );
-    return {name, version};
+    const [primary, ...related] = [...names].sort().map((name) => ({
+        name,
+        version: newLock.packages[`node_modules/${name}`]?.version,
+    }));
+    const input = {...primary, ...(related.length ? {related} : {})};
+    validateDependencyTargets(input);
+    return input;
 }
 
 /** Never certify a partial shared-dependency update, including when the allowlist is narrower. */
-function automaticGroups(graph, inventory, inputs, repositories, baselines = new Map()) {
+function automaticGroups(
+    graph,
+    inventory,
+    inputs,
+    repositories,
+    baselines = new Map(),
+    sourceVersions = new Map(),
+) {
     const buckets = new Map();
     const excluded = [];
     const incomplete = [];
@@ -51,25 +60,62 @@ function automaticGroups(graph, inventory, inputs, repositories, baselines = new
         if (replacements.has(`${item.repo}#${item.number}`)) continue;
         const input = inputs.get(`${item.repo}#${item.number}`);
         if (!input) continue;
-        const key = `${input.name}@${input.version}`;
+        const key = JSON.stringify(input);
         if (!buckets.has(key)) buckets.set(key, {dependency: input, candidates: []});
         buckets.get(key).candidates.push(item);
     }
     const groups = [];
-    for (const {dependency, candidates} of buckets.values()) {
+    const linkedTargets = new Set(
+        [...buckets.values()]
+            .filter(({dependency}) => dependency.related)
+            .flatMap(({dependency}) => dependencyTargets(dependency))
+            .map(({name, version}) => `${name}@${version}`),
+    );
+    for (const {dependency, candidates: seeds} of buckets.values()) {
+        const targets = dependencyTargets(dependency);
+        if (!dependency.related && linkedTargets.has(`${dependency.name}@${dependency.version}`))
+            continue;
+
         const consumers = graph.filter(
             (node) =>
-                !['cli', 'vsc'].includes(node.repo) && declares(node.manifest, dependency.name),
+                !['cli', 'vsc'].includes(node.repo) &&
+                targets.some(({name}) => declares(node.manifest, name)),
         );
+        const candidates = dependency.related
+            ? inventory.filter((item) => {
+                  const key = `${item.repo}#${item.number}`;
+                  const input = inputs.get(key);
+                  if (!input || item.prepared || item.reconciles || replacements.has(key))
+                      return false;
+
+                  const source = consumers.find((node) => node.repo === item.repo);
+                  const provides = sourceVersions.get(key);
+                  return (
+                      source &&
+                      provides &&
+                      dependencyTargets(input).every(({name, version}) =>
+                          targets.some(
+                              (target) => target.name === name && target.version === version,
+                          ),
+                      ) &&
+                      targets
+                          .filter(({name}) => declares(source.manifest, name))
+                          .every(({name, version}) => provides[name] === version)
+                  );
+              })
+            : seeds;
         const baseline = [];
         const missing = consumers.filter((node) => {
             const matches = candidates.filter((item) => item.repo === node.repo);
             if (matches.length === 1 && repositories.includes(node.repo)) return false;
-            const current = baselines.get(`${node.repo}:${dependency.name}`);
             if (
                 matches.length === 0 &&
-                current?.version === dependency.version &&
-                current.sha === node.sha
+                targets
+                    .filter(({name}) => declares(node.manifest, name))
+                    .every(({name, version}) => {
+                        const current = baselines.get(`${node.repo}:${name}`);
+                        return current?.version === version && current.sha === node.sha;
+                    })
             ) {
                 baseline.push({repo: node.repo, sha: node.sha});
                 return false;
@@ -83,6 +129,7 @@ function automaticGroups(graph, inventory, inputs, repositories, baselines = new
                 reason: `Missing or ambiguous eligible PRs: ${remainders.join(', ')}`,
             });
             if (
+                dependency.related ||
                 !candidates.some((item) => !item.prepared) ||
                 remainders.some(
                     (repo) =>
@@ -93,6 +140,11 @@ function automaticGroups(graph, inventory, inputs, repositories, baselines = new
                 continue;
         }
 
+        if (
+            !candidates.length ||
+            (dependency.related && !seeds.some((item) => candidates.includes(item)))
+        )
+            continue;
         const group = {
             dependency,
             risk: groupRisk(candidates),

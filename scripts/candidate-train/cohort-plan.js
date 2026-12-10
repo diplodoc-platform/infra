@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const yaml = require('js-yaml');
 const {OWNER, SHA, fileAt, pages, planId, validatePlan, buildOrder} = require('./common');
-const {parseCohort, PACKAGE} = require('./cohort');
+const {parseCohort, PACKAGE, declares, validateDependencyTargets} = require('./cohort');
 const {repositoryTargets} = require('./waves');
 const {deriveChecksGreen} = require('../auto-merge');
 const {groupRisk} = require('./risk');
@@ -18,7 +18,7 @@ async function planCohort(
     env,
     request,
     evidence,
-    {graphAt, assess, risk, automatic = false, baseline = []},
+    {graphAt, assess, risk, automatic = false, baseline = [], linkedDependency},
 ) {
     if (automatic) {
         assert.ok(['schedule', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME));
@@ -47,6 +47,23 @@ async function planCohort(
     const testpackRuns = parseManualTestpackRuns(env.DEPENDENCY_TRAIN_TESTPACK_RUNS, requests);
     const dependency = (env.DEPENDENCY_TRAIN_COHORT_DEPENDENCY || '').trim();
     if (dependency) assert.match(dependency, PACKAGE);
+    const targets = linkedDependency ? validateDependencyTargets(linkedDependency) : [];
+    if (linkedDependency) {
+        assert.ok(automatic && targets.length > 1);
+        assert.equal(dependency, linkedDependency.name);
+    }
+
+    function verifyTargets(repo, manifest, lock) {
+        const relevant = targets.filter(({name}) => declares(manifest, name));
+        assert.ok(relevant.length, `${repo}: no linked cohort dependency`);
+        for (const {name, version} of relevant) {
+            assert.equal(
+                lock.packages[`node_modules/${name}`]?.version,
+                version,
+                `${repo}: canonical linked dependency ${name} changed`,
+            );
+        }
+    }
     assert.match(env.GITHUB_SHA, SHA);
     const metapackageSha = (await request(`/repos/${OWNER}/diplodoc/branches/master`)).commit.sha;
     const graph = await graphAt(metapackageSha, request);
@@ -123,7 +140,8 @@ async function planCohort(
             deriveChecksGreen(checks, required, pr.head.sha, {allowUnboundPublisher: true}),
             `${repo}#${number}: required exact-head CI is not green`,
         );
-        if (dependency) {
+        if (linkedDependency) verifyTargets(repo, after, newLock);
+        else if (dependency) {
             const version = newLock.packages[`node_modules/${dependency}`]?.version;
             assert.ok(version, `${repo}: missing canonical cohort dependency`);
             versions.add(version);
@@ -160,7 +178,9 @@ async function planCohort(
     );
     const cohort = {
         requests,
-        ...(dependency ? {dependency: {name: dependency, version: [...versions][0]}} : {}),
+        ...(dependency
+            ? {dependency: linkedDependency || {name: dependency, version: [...versions][0]}}
+            : {}),
         ...(baseline.length ? {baseline} : {}),
     };
     for (const item of baseline) {
@@ -174,11 +194,14 @@ async function planCohort(
             item.sha,
         );
         const lock = JSON.parse(await fileAt(item.repo, item.sha, 'package-lock.json', request));
-        assert.equal(
-            lock.packages[`node_modules/${dependency}`]?.version,
-            cohort.dependency.version,
-            'An unchanged consumer must already lock the exact group version',
-        );
+        if (linkedDependency)
+            verifyTargets(item.repo, graph.find((node) => node.repo === item.repo).manifest, lock);
+        else
+            assert.equal(
+                lock.packages[`node_modules/${dependency}`]?.version,
+                cohort.dependency.version,
+                'An unchanged consumer must already lock the exact group version',
+            );
     }
     const date = new Date(Date.now() + 3 * 60 * 60_000).toISOString().slice(0, 10);
     const plan = {
