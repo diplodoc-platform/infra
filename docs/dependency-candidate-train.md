@@ -19,8 +19,13 @@ three-repository limit.
 Direct Dependabot updates in CLI use their original PR. Run Morning with
 `repositories: cli` and optionally `pr_number` to see its current base, source
 SHA and Internal Check readiness. Runs for `all` show the same information next
-to the downstream train. The CLI lane is read-only. An authorized contributor
-starts the existing Internal Check on the original PR. A linked check or a
+to the downstream train. A live manual run on `infra/master`, or a scheduled run
+with `DEPENDENCY_TRAIN_MORNING_REFRESH_ENABLED=true`, may rebase one stale,
+eligible CLI PR when none is already ready. It verifies the old CI and the
+server-side rebase tree, waits for required CI and any deep profile on the new
+head, and checks that the dependency changes are identical. Dry runs only
+inspect PRs. An authorized contributor starts the existing Internal Check on
+the original PR. A linked check or a
 generic successful status is not a coordinated train verdict.
 
 The model includes ordinary runtime dependencies, client asset build inputs,
@@ -500,8 +505,10 @@ allows preparation. Dry runs only report selection.
 
 Morning prepares one group. It uses the ready discovery group when available,
 or selects one group eligible for Refresh under the same scope and risk policy.
-`DEPENDENCY_TRAIN_PREPARE_MISSING_ENABLED=true` also allows the existing
-missing-lockfile preparation. An open candidate blocks writes unless it is a
+On a live manual Morning run, missing-lockfile preparation is included.
+Scheduled Morning additionally requires
+`DEPENDENCY_TRAIN_PREPARE_MISSING_ENABLED=true` for missing-lockfile preparation.
+An open candidate blocks writes unless it is a
 bot-owned candidate on an older CLI baseline for the exact group. If Morning
 refreshes or replaces source PRs, its workflow receipt binds the previous
 source identities and the updated heads. The publisher rechecks the final
@@ -581,6 +588,10 @@ Morning or refreshes its stale sources. Otherwise Refresh can complete **one**
 group seeded by a real Dependabot PR. Before running npm, it checks the pinned
 baseline, the declared ranges, and open PRs in every missing repository. It
 generates changes for that group only and preserves unrelated lock entries.
+An older lock-only Dependabot PR can be superseded by a newer compatible target
+in the same major when every other entry it changed already matches master.
+Refresh proves this during planning and repeats the proof before publication.
+The older PR remains open. Any unapplied companion change still blocks preparation.
 Normal preparation keeps manifest ranges. For an explicit `target` with one
 verified Dependabot PR that updates an unregistered exact pin within one minor
 series, Refresh may use that PR to identify the version even when its CI is red.
@@ -590,8 +601,8 @@ packages. Registered pins, incompatible peer ranges and competing open PRs still
 block preparation. The original seed supplies no verification evidence.
 
 To run this path through Morning, set `target` (for example `slugify@1.6.9`),
-select automatic `cohort` mode, leave `cohort_prs` empty and enable
-`DEPENDENCY_TRAIN_PREPARE_MISSING_ENABLED`. With `dry_run: false`, Morning asks
+select automatic `cohort` mode and leave `cohort_prs` empty.
+With `dry_run: false`, Morning asks
 Refresh to prepare that target and waits for required CI and the selected deep
 profile on each published SHA. Deep candidates require the reviewed
 `dependency-risk-assessment.yml` caller in each target repository before writes.

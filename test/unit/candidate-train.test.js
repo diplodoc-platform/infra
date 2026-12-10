@@ -609,6 +609,62 @@ test('manual preparation does not require enabling scheduled execution', () => {
     }
 });
 
+test('live Morning repairs sources while dry runs and untrusted refs stay read-only', () => {
+    const {jobs} = yaml.load(
+        fs.readFileSync(
+            path.join(root, '.github/workflows/dependency-candidate-train.yml'),
+            'utf8',
+        ),
+    );
+    const direct = jobs['direct-cli'].env.DEPENDENCY_TRAIN_DIRECT_CLI_REFRESH.slice(3, -2);
+    const missing = jobs.refresh.with.prepare_missing.slice(3, -2);
+    const inputs = {
+        dry_run: false,
+        selection_mode: 'cohort',
+        cohort_prs: '',
+        cohort_dependency: '',
+        pr_number: 0,
+        wave: 1,
+    };
+    const context = {
+        inputs,
+        github: {
+            repository: 'diplodoc-platform/infra',
+            ref: 'refs/heads/master',
+            event_name: 'workflow_dispatch',
+        },
+        vars: {},
+        toJSON: JSON.stringify,
+    };
+
+    assert.equal(runInNewContext(jobs.refresh.if, context), true);
+    assert.equal(runInNewContext(missing, context), true);
+    assert.equal(runInNewContext(direct, context), true);
+
+    const dryRun = {...context, inputs: {...inputs, dry_run: true}};
+    assert.equal(runInNewContext(jobs.refresh.if, dryRun), false);
+    assert.equal(runInNewContext(direct, dryRun), false);
+    assert.equal(
+        runInNewContext(direct, {
+            ...context,
+            github: {...context.github, ref: 'refs/heads/feature'},
+        }),
+        false,
+    );
+
+    const scheduled = {...context, github: {...context.github, event_name: 'schedule'}};
+    assert.equal(runInNewContext(jobs.refresh.if, scheduled), false);
+    assert.equal(runInNewContext(missing, scheduled), false);
+    assert.equal(runInNewContext(direct, scheduled), false);
+    scheduled.vars = {
+        DEPENDENCY_TRAIN_MORNING_REFRESH_ENABLED: 'true',
+        DEPENDENCY_TRAIN_PREPARE_MISSING_ENABLED: 'true',
+    };
+    assert.equal(runInNewContext(jobs.refresh.if, scheduled), true);
+    assert.equal(runInNewContext(missing, scheduled), true);
+    assert.equal(runInNewContext(direct, scheduled), true);
+});
+
 test('Morning builds a ready group even when the optional Refresh is skipped', () => {
     const {jobs} = yaml.load(
         fs.readFileSync(

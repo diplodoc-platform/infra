@@ -354,6 +354,50 @@ test('a stale PR touching an unrelated lock entry does not reserve an update fro
     );
 });
 
+test('a later lock-only target can replace a Dependabot offer whose companions are already on master', async () => {
+    const name = '@types/lodash';
+    const manifest = JSON.stringify({devDependencies: {[name]: '^4.17.5', lodash: '^4.17.5'}});
+    const [current, base, head] = [sha('a'), sha('b'), sha('c')];
+    const types = 'node_modules/@types/lodash';
+    const lodash = 'node_modules/lodash';
+    const lock = {
+        [base]: {[types]: {version: '4.17.23'}, [lodash]: {version: '4.17.23'}},
+        [head]: {[types]: {version: '4.17.27'}, [lodash]: {version: '4.18.1'}},
+        [current]: {[types]: {version: '4.17.23'}, [lodash]: {version: '4.18.1'}},
+    };
+    const pr = {
+        number: 180,
+        user: {login: 'dependabot[bot]'},
+        base: {sha: base},
+        head: {
+            sha: head,
+            ref: 'dependabot/npm_and_yarn/multi',
+            repo: {full_name: `${namespace}/alpha`},
+        },
+    };
+    const read = (_repo, sha, file) =>
+        file === 'package.json'
+            ? manifest
+            : JSON.stringify({lockfileVersion: 3, packages: lock[sha]});
+    const request = async (route) =>
+        route.includes('/compare/')
+            ? {merge_base_commit: {sha: base}}
+            : [{filename: 'package-lock.json', status: 'modified'}];
+    const proposed = {baseSha: current, dependency: {name, version: '4.17.28'}};
+    const check = () =>
+        assertNoCompetingPull('alpha', name, [pr], read, request, undefined, proposed);
+
+    await check();
+    lock[current][lodash].version = '4.17.23';
+    await assert.rejects(check(), /alpha#180 already changes @types\/lodash/);
+    lock[current][lodash].version = '4.18.1';
+    lock[head][types].version = '4.17.29';
+    await assert.rejects(check(), /alpha#180 already changes @types\/lodash/);
+    lock[head][types].version = '4.17.27';
+    pr.user.login = 'contributor';
+    await assert.rejects(check(), /alpha#180 already changes @types\/lodash/);
+});
+
 test('Morning requires green exact-head CI and the bot identity for a prepared PR', async () => {
     const api = apiFixture();
     const dependency = {name: '@types/example', version: '1.1.0'};

@@ -92,9 +92,10 @@ function prepareTree(directory, source) {
     };
 }
 
-async function readSource(request, source) {
+async function readSource(request, source, directCli = false) {
     assert.match(source.repo, REPO);
-    assert.ok(!['cli', 'vsc'].includes(source.repo));
+    if (directCli) assert.ok(source.repo === 'cli' && !source.prepared && source.refreshTo);
+    else assert.ok(!['cli', 'vsc'].includes(source.repo));
     assert.ok(Number.isSafeInteger(source.number) && source.number > 0);
     assert.match(source.sha, SHA);
     assert.match(source.baseSha, SHA);
@@ -177,9 +178,11 @@ async function readRebasedHead(source, id, request, sleep) {
     );
 }
 
-async function checkBaseline(plan, request) {
-    const metapackage = await request(`/repos/${OWNER}/diplodoc/branches/master`);
-    assert.equal(metapackage.commit.sha, plan.metapackageSha, 'Metapackage advanced');
+async function checkBaseline(plan, request, directCli = false) {
+    if (!directCli) {
+        const metapackage = await request(`/repos/${OWNER}/diplodoc/branches/master`);
+        assert.equal(metapackage.commit.sha, plan.metapackageSha, 'Metapackage advanced');
+    }
     if (plan.cliSha) {
         const cli = await request(`/repos/${OWNER}/cli/branches/master`);
         assert.equal(cli.commit.sha, plan.cliSha, 'CLI advanced');
@@ -250,6 +253,7 @@ async function applyRefresh(
     prepare = prepareTree,
     report = () => {},
     sleep = delay,
+    directCli = false,
 ) {
     if (!plan.group) return [];
     assert.equal((await request('/user')).login, BOT);
@@ -260,9 +264,9 @@ async function applyRefresh(
     return inTemporaryDirectory(async (directory) => {
         const refreshed = new Map(sources.map((source) => [source.repo, source]));
         const pending = [];
-        await checkBaseline(plan, request);
+        await checkBaseline(plan, request, directCli);
         for (const [index, source] of sources.entries()) {
-            const id = await readSource(request, source);
+            const id = await readSource(request, source, directCli);
             if (!source.refreshTo) continue;
 
             const repoDirectory = fs.mkdtempSync(path.join(directory, `${index}-`));
@@ -271,8 +275,8 @@ async function applyRefresh(
             pending.push({source, id, verify});
         }
         for (const {source, id, verify} of pending) {
-            await checkBaseline(plan, request);
-            assert.equal(await readSource(request, source), id);
+            await checkBaseline(plan, request, directCli);
+            assert.equal(await readSource(request, source, directCli), id);
             const result = await request('/graphql', {
                 method: 'POST',
                 body: {query: REBASE, variables: {id, head: source.sha}},
@@ -301,6 +305,12 @@ async function applyRefresh(
         }
         return [...refreshed.values()];
     });
+}
+
+async function applyDirectCliRefresh(source, request, report, {prepare, sleep} = {}) {
+    const plan = {cliSha: source.refreshTo, group: {sources: [source], baseline: []}};
+    const [updated] = await applyRefresh(plan, request, prepare, report, sleep, true);
+    return updated;
 }
 
 async function run(env) {
@@ -397,4 +407,10 @@ if (require.main === module) {
     });
 }
 
-module.exports = {applyRefresh, closeObsoleteSources, inTemporaryDirectory, refreshOptions};
+module.exports = {
+    applyDirectCliRefresh,
+    applyRefresh,
+    closeObsoleteSources,
+    inTemporaryDirectory,
+    refreshOptions,
+};

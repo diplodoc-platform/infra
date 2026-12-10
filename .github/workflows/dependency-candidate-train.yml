@@ -86,7 +86,12 @@ jobs:
        vars.DEPENDENCY_CANDIDATE_TRAIN_ENABLED == 'true' &&
        vars.DEPENDENCY_TRAIN_AUTOMATIC_GROUPS_ENABLED == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 50
+    env:
+      DEPENDENCY_TRAIN_DIRECT_CLI_REFRESH: >-
+        ${{ github.repository == 'diplodoc-platform/infra' && github.ref == 'refs/heads/master' &&
+          ((github.event_name == 'workflow_dispatch' && inputs.dry_run == false) ||
+           (github.event_name == 'schedule' && vars.DEPENDENCY_TRAIN_MORNING_REFRESH_ENABLED == 'true')) }}
     permissions:
       actions: read
       contents: read
@@ -105,6 +110,7 @@ jobs:
       - name: Review the original CLI PRs
         env:
           GH_TOKEN: ${{ github.token }}
+          TRAIN_REFRESH_TOKEN: ${{ env.DEPENDENCY_TRAIN_DIRECT_CLI_REFRESH == 'true' && secrets.INFRA_APPROVER_PAT || '' }}
           DEPENDENCY_TRAIN_PROPOSAL_TARGET: ${{ inputs.proposal_target }}
         run: node scripts/candidate-train/direct-cli.js
 
@@ -182,7 +188,7 @@ jobs:
       morning_target: ${{ inputs.target || needs.discover.outputs.target }}
       repositories: ${{ inputs.repositories || vars.DEPENDENCY_TRAIN_REPOSITORIES }}
       risk_level: ${{ inputs.risk_level || 'auto' }}
-      prepare_missing: ${{ vars.DEPENDENCY_TRAIN_PREPARE_MISSING_ENABLED == 'true' }}
+      prepare_missing: ${{ github.event_name == 'workflow_dispatch' || vars.DEPENDENCY_TRAIN_PREPARE_MISSING_ENABLED == 'true' }}
     secrets:
       INFRA_APPROVER_PAT: ${{ secrets.INFRA_APPROVER_PAT }}
       INFRA_APP_ID: ${{ secrets.INFRA_APP_ID }}
