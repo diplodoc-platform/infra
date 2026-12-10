@@ -1,0 +1,67 @@
+name: Infra Toolchain Consumers
+
+on:
+  pull_request:
+    paths:
+      - package.json
+      - package-lock.json
+      - distribution.yml
+      - scripts/workflows/infra-toolchain-consumers.js
+      - .github/workflows/infra-toolchain-consumers.yml
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      toolchains: ${{ steps.plan.outputs.toolchains }}
+      repositories: ${{ steps.plan.outputs.repositories }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: diplodoc-platform/setup-node-action@v1
+        with:
+          node-version: '24'
+          cache: ''
+          run-install: 'false'
+      - run: npm ci --ignore-scripts
+      - id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/workflows/infra-toolchain-consumers.js plan
+
+  verify:
+    needs: plan
+    if: needs.plan.outputs.toolchains != '{}'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        repo: ${{ fromJSON(needs.plan.outputs.repositories) }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: diplodoc-platform/setup-node-action@v1
+        with:
+          node-version: '24'
+          cache: ''
+          run-install: 'false'
+      - run: npm ci --ignore-scripts
+      - name: Install and verify the candidate in the consumer
+        env:
+          CONSUMER: ${{ matrix.repo }}
+          INFRA_TOOLCHAINS: ${{ needs.plan.outputs.toolchains }}
+        run: |
+          git clone --depth 1 "https://github.com/diplodoc-platform/${CONSUMER}.git" "$RUNNER_TEMP/consumer"
+          git -C "$RUNNER_TEMP/consumer" rev-parse HEAD
+          archive=$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP")
+          node scripts/workflows/infra-toolchain-consumers.js verify "$RUNNER_TEMP/consumer" "$RUNNER_TEMP/$archive"
