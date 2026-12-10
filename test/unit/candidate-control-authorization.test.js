@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const {fixture} = require('./candidate-merge.test');
 const {mergeTrain} = require('../../scripts/candidate-train/merge');
-const {VERIFIER_APP_ID} = require('../../scripts/candidate-train/verdict');
+const {VERIFIER_APP_ID, VERDICT_MARKER} = require('../../scripts/candidate-train/verdict');
 const {
     CONTROL_APP_ACTOR,
     REQUEST_MARKER,
@@ -80,6 +80,65 @@ test('a fresh medium merge request still requires source review and never merges
             ['beta', 'PUT'],
         ],
     );
+});
+
+test('only the dedicated signed receipt permits the exact red document verdict, preserving source review and CI', async () => {
+    const {f, env, receipt, refresh} = authorized();
+    f.verdict.evidence = {
+        version: 2,
+        launch: 7,
+        installed: true,
+        documents: false,
+        failure: 'document-build',
+    };
+    f.checks[0].conclusion = 'failure';
+    f.checks[0].output.text = `Failed\n${VERDICT_MARKER}\n${JSON.stringify(f.verdict)}`;
+
+    await assert.rejects(f.run(true), /Latest Internal Check did not succeed/);
+    await assert.rejects(f.run(true, env), /does not authorize/);
+    receipt.action = 'merge-after-failure';
+    refresh();
+    await assert.rejects(
+        f.run(false, {...env, REQUEST_ACTION: 'preview'}),
+        /Latest Internal Check did not succeed/,
+    );
+    f.review = 'REVIEW_REQUIRED';
+    await assert.rejects(f.run(true, env), /required review is missing/);
+    assert.deepEqual(f.writes, []);
+
+    f.review = 'APPROVED';
+    f.badCi = 'beta';
+    await assert.rejects(f.run(true, env), /required exact-head CI is not green/);
+    assert.deepEqual(f.writes, []);
+    f.badCi = '';
+    const report = await f.run(true, env);
+    assert.equal(report.documentFailureWaived, true);
+    assert.equal(f.pulls.get('cli').state, 'open');
+    assert.equal(f.writes.length, 2);
+});
+
+test('a document override never accepts missing evidence, another failure or a newer verifier attempt', async () => {
+    for (const reason of ['missing', 'install', 'other-failure', 'newer-check']) {
+        const {f, env, receipt, refresh} = authorized('merge');
+        receipt.action = 'merge-after-failure';
+        refresh();
+        f.checks[0].conclusion = 'failure';
+        f.verdict.evidence = {
+            version: 2,
+            launch: 7,
+            installed: reason !== 'install',
+            documents: false,
+            failure: reason === 'other-failure' ? 'graceless-timeout' : 'document-build',
+        };
+        f.checks[0].output.text =
+            reason === 'missing'
+                ? 'Failure'
+                : `Failed\n${VERDICT_MARKER}\n${JSON.stringify(f.verdict)}`;
+        if (reason === 'newer-check')
+            f.checks.push({...f.checks[0], id: 11, status: 'in_progress'});
+        await assert.rejects(f.run(true, env));
+        assert.deepEqual(f.writes, []);
+    }
 });
 
 for (const change of [
