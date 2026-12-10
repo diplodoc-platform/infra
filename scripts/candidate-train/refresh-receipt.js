@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const {appendFileSync} = require('node:fs');
 const {setTimeout: delay} = require('node:timers/promises');
 const {OWNER, SHA} = require('./common');
-const {PACKAGE, parseCohort} = require('./cohort');
+const {validateDependencyTargets, parseCohort} = require('./cohort');
 const {assertRiskProfile} = require('./risk');
 const {needsDeepProfile, deepProfileRun, requireDeepProfile} = require('./deep-profile');
 const {fetchCheckRuns, fetchRequiredChecks, latestRequiredRun} = require('../auto-merge');
@@ -58,8 +58,7 @@ function readRefreshReceipt(env) {
     const receipt = JSON.parse(env.DEPENDENCY_TRAIN_REFRESH_RECEIPT);
     assert.match(receipt.toolSha, SHA);
     assert.equal(receipt.toolSha, env.GITHUB_SHA);
-    assert.match(receipt.dependency.name, PACKAGE);
-    assert.match(receipt.dependency.version, /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/);
+    validateDependencyTargets(receipt.dependency);
     const requests = receipt.sources.map(({repo, number}) => ({repo, number}));
     assert.deepEqual(
         requests,

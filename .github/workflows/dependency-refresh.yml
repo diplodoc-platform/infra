@@ -101,6 +101,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEPENDENCY_TRAIN_SELECTION_MODE: cohort
           DEPENDENCY_TRAIN_REPOSITORIES: ${{ inputs.repositories || vars.DEPENDENCY_TRAIN_REPOSITORIES }}
+          DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED: ${{ vars.DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED }}
           DEPENDENCY_TRAIN_RISK_LEVEL: ${{ inputs.risk_level || 'auto' }}
           DEPENDENCY_TRAIN_MAX_RISK: ${{ vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}
           DEPENDENCY_TRAIN_PREPARE_MISSING: ${{ (inputs.from_morning == true && inputs.prepare_missing == true) || (inputs.from_morning != true && github.event_name == 'schedule' && vars.DEPENDENCY_TRAIN_PREPARE_MISSING_ENABLED == 'true') || (inputs.from_morning != true && github.event_name == 'workflow_dispatch' && inputs.prepare_missing == true) }}
@@ -185,6 +186,7 @@ jobs:
           TRAIN_GROUP_APP_TOKEN: ${{ steps.app.outputs.token }}
           DEPENDENCY_TRAIN_SELECTION_MODE: cohort
           DEPENDENCY_TRAIN_REPOSITORIES: ${{ inputs.repositories || vars.DEPENDENCY_TRAIN_REPOSITORIES }}
+          DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED: ${{ vars.DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED }}
           DEPENDENCY_TRAIN_RISK_LEVEL: ${{ inputs.risk_level || 'auto' }}
           DEPENDENCY_TRAIN_MAX_RISK: ${{ inputs.risk_level && inputs.risk_level != 'auto' && inputs.risk_level || vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}
           DEPENDENCY_TRAIN_MISSING_REPOS: ${{ needs.refresh.outputs.missing }}
@@ -225,6 +227,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEPENDENCY_TRAIN_REPOSITORIES: ${{ inputs.repositories || vars.DEPENDENCY_TRAIN_REPOSITORIES }}
           DEPENDENCY_TRAIN_MAX_RISK: ${{ inputs.risk_level && inputs.risk_level != 'auto' && inputs.risk_level || vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}
+          DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED: ${{ vars.DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED }}
           DEPENDENCY_TRAIN_RISK_LEVEL: ${{ inputs.risk_level || 'auto' }}
           DEPENDENCY_TRAIN_SELECTION_MODE: cohort
           DEPENDENCY_TRAIN_INLINE_REFRESH: ${{ inputs.from_morning == true }}
@@ -285,6 +288,7 @@ jobs:
           TRAIN_GROUP_APP_TOKEN: ${{ steps.app.outputs.token }}
           DEPENDENCY_TRAIN_REPOSITORIES: ${{ inputs.repositories || vars.DEPENDENCY_TRAIN_REPOSITORIES }}
           DEPENDENCY_TRAIN_MAX_RISK: ${{ inputs.risk_level && inputs.risk_level != 'auto' && inputs.risk_level || vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}
+          DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED: ${{ vars.DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED }}
           DEPENDENCY_TRAIN_RISK_LEVEL: ${{ inputs.risk_level || 'auto' }}
           DEPENDENCY_TRAIN_SELECTION_MODE: cohort
           DEPENDENCY_TRAIN_INLINE_REFRESH: ${{ inputs.from_morning == true }}

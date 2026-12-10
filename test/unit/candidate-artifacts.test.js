@@ -48,6 +48,16 @@ module.exports.tests = [
                 },
             ]);
             assert.equal(receipts[0].scope, 'package-build');
+            components.manifest.devDependencies.react = '^19.0.0';
+            locks.get('components').packages['node_modules/react'] = {version: '19.3.1'};
+            plan.cohort.dependency.related = [{name: 'react', version: '19.3.1'}];
+            assert.deepEqual(buildReceipts(plan, locks, hashes)[0].cohortInputs, [
+                {name: '@types/react', version: '19.3.0'},
+                {name: 'react', version: '19.3.1'},
+            ]);
+            locks.get('components').packages['node_modules/react'].version = '19.3.0';
+            assert.throws(() => buildReceipts(plan, locks, hashes));
+            locks.get('components').packages['node_modules/react'].version = '19.3.1';
             locks.get('components').packages['node_modules/@types/react'].version = '19.2.0';
             assert.throws(() => buildReceipts(plan, locks, hashes));
         },

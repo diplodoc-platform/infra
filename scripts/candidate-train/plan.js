@@ -38,7 +38,7 @@ const {
 const SUMMARY_LIMIT = 100;
 const {planCohort} = require('./cohort-plan');
 const {changedInput, automaticGroups} = require('./automatic-groups');
-const {declares} = require('./cohort');
+const {declares, dependencyTargets} = require('./cohort');
 const {riskSelection, groupRisk, assertRiskAllowed} = require('./risk');
 const {requireDeepProfile, canRefreshBaselineMismatch} = require('./deep-profile');
 const {DEEP_PROFILES} = require('../dependency-verification-profiles');
@@ -290,6 +290,8 @@ async function planTrain(
     const registry = yaml.load(fs.readFileSync('dependency-policy.yml', 'utf8')).entries;
     const inventory = [];
     const inputs = new Map();
+    const sourceVersions = new Map();
+    const linked = env.DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED === 'true';
     const excluded = [];
     const sourceFiles = new Map();
     const masters = new Map();
@@ -379,12 +381,35 @@ async function planTrain(
                     : after;
                 if (mode === 'cohort') {
                     const input =
-                        reconciliation?.input || changedInput(before, after, oldLock, newLock);
-                    assert.ok(
-                        declares(proposedBase, input.name),
-                        `${input.name} is no longer a direct dependency on master`,
-                    );
-                    inputs.set(`${repo}#${pr.number}`, input);
+                        reconciliation?.input ||
+                        changedInput(
+                            before,
+                            after,
+                            oldLock,
+                            newLock,
+                            linked && !isPreparedSource(pr),
+                        );
+                    for (const {name} of dependencyTargets(input)) {
+                        assert.ok(
+                            declares(proposedBase, name),
+                            `${name} is no longer a direct dependency on master`,
+                        );
+                    }
+                    const key = `${repo}#${pr.number}`;
+                    inputs.set(key, input);
+                    if (linked) {
+                        sourceVersions.set(
+                            key,
+                            Object.fromEntries(
+                                SECTIONS.flatMap((section) =>
+                                    Object.keys(after[section] || {}),
+                                ).map((name) => [
+                                    name,
+                                    newLock.packages[`node_modules/${name}`]?.version,
+                                ]),
+                            ),
+                        );
+                    }
                 }
                 const workspacePackage = graph.find((node) => node.repo === repo);
                 assert.equal(
@@ -401,6 +426,7 @@ async function planTrain(
                     pr.user?.login === 'dependabot[bot]' &&
                     pr.head.ref?.startsWith('dependabot/') &&
                     input &&
+                    !input.related &&
                     target === `${input.name}@${input.version}`
                 ) {
                     try {
@@ -474,7 +500,9 @@ async function planTrain(
     if (mode === 'cohort') {
         assert.equal(prNumber, 0, 'Use explicit cohort PRs for manual source selection');
         const baselines = new Map();
-        for (const name of new Set([...inputs.values()].map((input) => input.name))) {
+        for (const name of new Set(
+            [...inputs.values()].flatMap(dependencyTargets).map(({name}) => name),
+        )) {
             for (const node of graph.filter(
                 (item) => !['cli', 'vsc'].includes(item.repo) && declares(item.manifest, name),
             )) {
@@ -489,11 +517,15 @@ async function planTrain(
                 });
             }
         }
-        const rankGroups = (items) => automaticGroups(graph, items, inputs, repos, baselines);
+        const rankGroups = (items) =>
+            automaticGroups(graph, items, inputs, repos, baselines, sourceVersions);
         const matchesRisk = (group) => !risk.exact || group.risk === risk.exact;
         if (refresh) {
             const matchesTarget = ({dependency}) =>
-                !target || target === `${dependency.name}@${dependency.version}`;
+                !target ||
+                dependencyTargets(dependency).some(
+                    ({name, version}) => target === `${name}@${version}`,
+                );
             const sourceKey = ({repo, number}) => `${repo}#${number}`;
             const sources = new Map(inventory.map((item) => [sourceKey(item), item]));
             const describe = (group) => ({
@@ -642,7 +674,9 @@ async function planTrain(
             (group) =>
                 matchesRisk(group) &&
                 (!cohortTarget ||
-                    cohortTarget === `${group.dependency.name}@${group.dependency.version}`),
+                    dependencyTargets(group.dependency).some(
+                        ({name, version}) => cohortTarget === `${name}@${version}`,
+                    )),
         );
         automaticReport = {groups: eligibleGroups, excluded: blockedGroups, riskSelection: risk};
         assert.ok(
@@ -669,7 +703,14 @@ async function planTrain(
                 },
                 request,
                 evidence,
-                {graphAt, assess, risk, automatic: true, baseline: group.baseline || []},
+                {
+                    graphAt,
+                    assess,
+                    risk,
+                    automatic: true,
+                    baseline: group.baseline || [],
+                    linkedDependency: group.dependency.related ? group.dependency : undefined,
+                },
             );
             assert.equal(
                 plan.metapackageSha,
@@ -782,7 +823,9 @@ function renderSelection(plan) {
             `${plan.selected.length} exact source PRs; the group is indivisible and is **not yet verified**.`,
             ...(plan.cohort.dependency
                 ? [
-                      `Shared dependency: **${plan.cohort.dependency.name}@${plan.cohort.dependency.version}**.`,
+                      `Shared dependency: **${dependencyTargets(plan.cohort.dependency)
+                          .map(({name, version}) => `${name}@${version}`)
+                          .join(', ')}**.`,
                       '',
                   ]
                 : []),

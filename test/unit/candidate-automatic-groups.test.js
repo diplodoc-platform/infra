@@ -316,4 +316,81 @@ test('unchanged consumers cannot hide missing target versions or stale master sn
     }
 });
 
+test('linked sources require every consumer, exact versions and a separate rollout switch', async () => {
+    const api = apiFixture();
+    function lock(manifest, entries) {
+        return {
+            lockfileVersion: 3,
+            packages: {
+                '': manifest,
+                ...Object.fromEntries(
+                    Object.entries(entries).map(([name, version]) => [
+                        `node_modules/${name}`,
+                        {version, dev: true},
+                    ]),
+                ),
+            },
+        };
+    }
+
+    function inputs(repo, before, after, number) {
+        const node = api.graph.find((it) => it.repo === repo);
+        const manifest = {
+            ...node.manifest,
+            devDependencies: Object.fromEntries(
+                Object.keys(before).map((name) => [name, '^4.0.0']),
+            ),
+        };
+        const pr = number && api.addPull(repo, number);
+        api.addFiles(repo, node.sha, {
+            'package.json': manifest,
+            'package-lock.json': lock(manifest, before),
+        });
+        if (pr)
+            api.addFiles(repo, pr.head.sha, {
+                'package.json': manifest,
+                'package-lock.json': lock(manifest, after),
+            });
+    }
+
+    inputs(
+        'alpha',
+        {lodash: '4.17.1', '@types/lodash': '4.17.1'},
+        {lodash: '4.17.2', '@types/lodash': '4.17.2'},
+        1,
+    );
+    inputs('beta', {'@types/lodash': '4.17.1'}, {'@types/lodash': '4.17.2'}, 2);
+    inputs('gamma', {lodash: '4.17.2', '@types/lodash': '4.17.2'});
+    const enabled = {
+        ...env,
+        DEPENDENCY_TRAIN_MAX_RISK: 'medium',
+        DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED: 'true',
+    };
+    const plan = await select(api, enabled);
+
+    assert.deepEqual(plan.cohort.dependency, {
+        name: '@types/lodash',
+        version: '4.17.2',
+        related: [{name: 'lodash', version: '4.17.2'}],
+    });
+    assert.deepEqual(
+        plan.selected.map(({repo}) => repo),
+        ['alpha', 'beta'],
+    );
+    assert.deepEqual(
+        plan.cohort.baseline.map(({repo}) => repo),
+        ['gamma'],
+    );
+    await revalidate(plan, enabled, api);
+
+    const blocked = await select(api, {
+        ...enabled,
+        DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED: 'false',
+    });
+    assert.deepEqual(blocked.selected, []);
+    inputs('gamma', {lodash: '4.17.1', '@types/lodash': '4.17.2'});
+    assert.deepEqual((await select(api, enabled)).selected, []);
+    await assert.rejects(revalidate(plan, enabled, api));
+});
+
 module.exports = {tests};

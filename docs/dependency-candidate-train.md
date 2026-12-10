@@ -58,6 +58,16 @@ A lock-only update can join an automatic group when it changes the resolved
 version of a dependency declared directly in `package.json`. A transitive-only
 update has no such direct input to identify the group and its consumers.
 
+After deploying the compatible internal verifier, set
+`DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED=true` to admit linked direct changes in
+the React/React DOM family or Lodash with its types. Every registered consumer of
+any selected input must have one verified PR or already lock the exact versions
+of all selected inputs it declares. Build receipts verify each applicable input.
+An incomplete linked group does not produce partial candidates or generated
+source PRs. Multiple source PRs in the same repository that update the same
+group must be combined and rechecked first. Existing risk and major filters
+still apply.
+
 Explicit `selection_mode: wave` preserves the legacy low-risk-only independent selector: eligible
 PRs are ordered by creation time, repository and PR number, with at most three PRs
 and one PR per repository. `train-plan.json`

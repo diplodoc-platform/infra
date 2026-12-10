@@ -62,6 +62,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED: ${{ vars.DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED }}
   DEPENDENCY_TRAIN_REPOSITORIES: ${{ inputs.repositories || vars.DEPENDENCY_TRAIN_REPOSITORIES }}
   DEPENDENCY_TRAIN_RISK_LEVEL: ${{ inputs.risk_level || 'auto' }}
   DEPENDENCY_TRAIN_MAX_RISK: ${{ vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}
