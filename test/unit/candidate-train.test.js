@@ -532,6 +532,7 @@ test('manual preparation does not require enabling scheduled execution', () => {
     assert.equal(workflow.on.workflow_dispatch.inputs.pr_number.default, 0);
     assert.equal(workflow.on.workflow_dispatch.inputs.wave.default, 1);
     assert.deepEqual(Object.keys(workflow.jobs), [
+        'direct-cli',
         'discover',
         'refresh',
         'select',
