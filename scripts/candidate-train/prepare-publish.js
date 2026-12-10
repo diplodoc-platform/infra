@@ -30,6 +30,7 @@ async function publishLock(item, {dependency, pinSeed}, bot, request, appRequest
         readSource,
         request,
         pinSeed,
+        {baseSha: item.baseSha, dependency},
     );
     return writePreparedPull(
         item,

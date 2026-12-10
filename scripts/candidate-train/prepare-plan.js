@@ -1,13 +1,16 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const {isDeepStrictEqual} = require('node:util');
 const {OWNER, SHA, pages} = require('./common');
 const {
     preparedBranch,
     preparation,
     assertUnregisteredPin,
+    lockedVersion,
     touchesInput,
 } = require('./prepare-policy');
+const {satisfiesStable} = require('./peer-range');
 
 async function readInputs(readSource, repo, base, head) {
     return Promise.all([
@@ -18,7 +21,33 @@ async function readInputs(readSource, repo, base, head) {
     ]).then((files) => files.map(JSON.parse));
 }
 
-async function assertNoCompetingPull(repo, name, pulls, readSource, request, pinSeed) {
+function supersededLockUpdate([before, after, oldLock, newLock], currentLock, {name, version}) {
+    const previous = lockedVersion(oldLock, name);
+    const offered = lockedVersion(newLock, name);
+    if (
+        !previous ||
+        !offered ||
+        offered.split('.')[0] !== version.split('.')[0] ||
+        !satisfiesStable(previous, `<${offered}`) ||
+        !satisfiesStable(offered, `<${version}`) ||
+        !isDeepStrictEqual(before, after)
+    )
+        return false;
+
+    const {packages: previousEntries, ...previousLock} = oldLock;
+    const {packages: offeredEntries, ...offeredLock} = newLock;
+    if (!isDeepStrictEqual(previousLock, offeredLock)) return false;
+
+    const entries = new Set([...Object.keys(previousEntries), ...Object.keys(offeredEntries)]);
+    return [...entries].every(
+        (key) =>
+            key === `node_modules/${name}` ||
+            isDeepStrictEqual(previousEntries[key], offeredEntries[key]) ||
+            isDeepStrictEqual(currentLock.packages[key], offeredEntries[key]),
+    );
+}
+
+async function assertNoCompetingPull(repo, name, pulls, readSource, request, pinSeed, proposed) {
     for (const pr of pulls) {
         if (
             pinSeed?.repo === repo &&
@@ -39,7 +68,24 @@ async function assertNoCompetingPull(repo, name, pulls, readSource, request, pin
         const mergeBase = comparison.merge_base_commit?.sha;
         assert.match(mergeBase, SHA);
         const values = await readInputs(readSource, repo, mergeBase, pr.head.sha);
-        assert.ok(!touchesInput(...values, name), `${repo}#${pr.number} already changes ${name}`);
+        if (!touchesInput(...values, name)) continue;
+
+        if (
+            proposed &&
+            pr.user?.login === 'dependabot[bot]' &&
+            pr.head.repo?.full_name === `${OWNER}/${repo}` &&
+            pr.head.ref?.startsWith('dependabot/') &&
+            files.length === 1 &&
+            files[0].filename === 'package-lock.json' &&
+            files[0].status === 'modified'
+        ) {
+            const currentLock = JSON.parse(
+                await readSource(repo, proposed.baseSha, 'package-lock.json'),
+            );
+            if (supersededLockUpdate(values, currentLock, proposed.dependency)) continue;
+        }
+
+        assert.fail(`${repo}#${pr.number} already changes ${name}`);
     }
 }
 
@@ -68,7 +114,7 @@ async function findPreparation(groups, graph, masters, pulls, readSource, reques
                 missing.push({repo, baseSha: node.sha});
             }
             const branch = preparedBranch(group.dependency);
-            for (const {repo} of missing) {
+            for (const {repo, baseSha} of missing) {
                 const previous = await pages(
                     `/repos/${OWNER}/${repo}/pulls?state=all&head=${OWNER}:${encodeURIComponent(branch)}`,
                     request,
@@ -85,6 +131,7 @@ async function findPreparation(groups, graph, masters, pulls, readSource, reques
                     readSource,
                     request,
                     group.pinSeed,
+                    {baseSha, dependency: group.dependency},
                 );
             }
             return {group: {...group, missing}, blocked};
