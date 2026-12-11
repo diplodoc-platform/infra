@@ -4,7 +4,9 @@ const {apiFixture} = require('../helpers/candidate-api');
 const {planTrain} = require('../../scripts/candidate-train/plan');
 const {planId, validatePlan} = require('../../scripts/candidate-train/common');
 const {revalidateSources} = require('../../scripts/candidate-train/publish');
+const {inspectDirectCli} = require('../../scripts/candidate-train/direct-cli');
 const {changedInput, automaticGroups} = require('../../scripts/candidate-train/automatic-groups');
+const {matchingHold, preparationStatus} = require('../../scripts/candidate-train/open-candidate');
 
 const tests = [];
 const test = (name, fn) => tests.push({name, fn});
@@ -39,6 +41,68 @@ test('automatic groups use the complete shared input across more than three repo
     await revalidate(plan, env, api);
     const changed = {...env, DEPENDENCY_TRAIN_REPOSITORIES: 'alpha,beta,gamma'};
     await assert.rejects(revalidate(plan, changed, api));
+});
+
+test('Morning skips a version held by a closed CLI candidate and offers the next group', async () => {
+    const api = apiFixture();
+    api.addPull('alpha', 1, {dependency: '@types/alpha'});
+    api.addPull('beta', 2, {dependency: '@types/beta'});
+    const original = await select(api);
+    const held = api.addHeldCandidate(original);
+
+    const next = await select(api, env, {includeAlternatives: true});
+    assert.equal(next.cohort.dependency.name, '@types/beta');
+    assert.deepEqual(next.alternatives, []);
+    assert.deepEqual(next.automaticGroups.excluded.find(({hold}) => hold)?.hold, {
+        number: 2509,
+        dependency: {name: '@types/alpha', version: '1.1.0'},
+    });
+    await assert.rejects(revalidate(original, env, api), /Canonical cohort/);
+
+    held.labels = [];
+    assert.equal((await select(api)).id, original.id);
+});
+
+test('Morning direct CLI lane also ignores a held exact lock version', async () => {
+    const api = apiFixture();
+    api.addPull('alpha', 1, {dependency: '@types/alpha'});
+    api.addHeldCandidate(await select(api));
+    api.addPull('cli', 2, {dependency: '@types/alpha', stale: true});
+    api.addPull('cli', 3, {dependency: '@types/alpha', targetVersion: '1.1.1', stale: true});
+
+    const rows = await inRepository(() =>
+        inspectDirectCli({risk: {maxRisk: 'low'}, prepare: true}, api.request, api.evidence),
+    );
+
+    assert.equal(rows[0].hold.number, 2509);
+    assert.equal(rows[0].refresh, undefined);
+    assert.equal(rows[1].refresh.number, 3);
+});
+
+test('an open held candidate does not occupy the preparation slot', async () => {
+    const api = apiFixture();
+    api.addPull('alpha', 1, {dependency: '@types/alpha'});
+    api.addPull('beta', 2, {dependency: '@types/beta'});
+    const plan = await select(api);
+    const held = api.addHeldCandidate(plan, {state: 'open'});
+    const next = await select(api);
+
+    assert.equal((await preparationStatus(next, api.request)).available, true);
+    await assert.rejects(preparationStatus(plan, api.request), /paused by dependency-train:hold/);
+    held.labels = [];
+    assert.equal((await preparationStatus(next, api.request)).available, false);
+});
+
+test('linked holds match the exact combination, including in a larger group', () => {
+    const types = {name: '@types/lodash', version: '4.17.28'};
+    const lodash = {name: 'lodash', version: '4.18.1'};
+    const dependency = {...types, related: [lodash]};
+    const hold = {number: 2509, dependency};
+
+    assert.equal(matchingHold(dependency, [hold]), hold);
+    assert.equal(matchingHold(types, [hold]), undefined);
+    assert.equal(matchingHold({...dependency, version: '4.17.29'}, [hold]), undefined);
+    assert.equal(matchingHold(dependency, [{number: 10, dependency: lodash}]).number, 10);
 });
 
 test('Morning freezes up to three complete groups from the starting index and verifies the exact winner', async () => {

@@ -17,13 +17,20 @@ const {
 } = require('./control-authorization');
 const {packageRegistrationsAt} = require('./metapackage');
 const {selectMergeMethod, rebaseTrees, verifyRebase} = require('./merge-method');
-const {candidateFile} = require('./open-candidate');
+const {
+    HOLD_LABEL,
+    assertNotHeld,
+    candidateFile,
+    candidateHolds,
+    hasHoldLabel,
+} = require('./open-candidate');
 
 async function readVerifiedCandidate(number, request, token, readChecks = fetchCheckRuns, options) {
     assert.ok(Number.isSafeInteger(number) && number > 0);
     const pr = await request(`/repos/${OWNER}/cli/pulls/${number}`);
     assert.equal(pr.user?.login, 'diplodoc-bot');
     assert.equal(pr.merged, false, 'Never merge a temporary CLI candidate');
+    assert.ok(!hasHoldLabel(pr), `CLI #${number} is paused by ${HOLD_LABEL}`);
     assert.equal(pr.head.repo?.full_name, `${OWNER}/cli`);
     assert.equal(pr.base.repo?.full_name, `${OWNER}/cli`);
     assert.equal(pr.base.ref, 'master');
@@ -195,6 +202,7 @@ async function mergeTrain(
     );
     const {plan, candidate} = verified;
     const operator = await authorizeControl(env, verified, request);
+    assertNotHeld(plan.cohort.dependency, await candidateHolds(request));
     if (live) {
         assert.equal(env.CONFIRM_TRAIN_ID, plan.id, 'Confirm the exact verified train ID');
     }
@@ -276,7 +284,19 @@ async function mergeTrain(
                 `${item.repo}: source was merged concurrently; repeat preview`,
             );
 
-            // Recheck the target base after the group reads. GitHub only pins the PR head.
+            assertNotHeld(plan.cohort.dependency, await candidateHolds(request));
+            const candidatePr = await request(`/repos/${OWNER}/cli/pulls/${candidate.number}`);
+            assert.equal(
+                candidatePr.head.sha,
+                candidate.sha,
+                'Candidate head changed during merge',
+            );
+            assert.ok(
+                !hasHoldLabel(candidatePr),
+                `CLI #${candidate.number} is paused by ${HOLD_LABEL}`,
+            );
+
+            // GitHub only pins the PR head, so read the target base last.
             const prefix = `/repos/${OWNER}/${item.repo}`;
             const base = await request(`${prefix}/branches/master`);
             assert.equal(base.commit.sha, item.baseSha, `${item.repo}: source base changed`);

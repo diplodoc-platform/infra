@@ -11,6 +11,7 @@ const {applyDirectCliRefresh} = require('./refresh');
 const {waitForRefreshedGroup} = require('./refresh-receipt');
 const {riskSelection, riskWeight} = require('./risk');
 const {VERIFIER_APP_ID} = require('./verdict');
+const {candidateHolds, holdMessage, matchingHoldTargets} = require('./open-candidate');
 
 const CLI = `/repos/${OWNER}/cli`;
 const INTERNAL = 'Internal check';
@@ -30,6 +31,11 @@ function internalCheck(checks, sha) {
         .sort((a, b) => b.id - a.id)[0];
 }
 
+function heldCliUpdate(changes, holds) {
+    const targets = changes.transitive.map(({change}) => ({name: change.name, version: change.to}));
+    return matchingHoldTargets(targets, holds);
+}
+
 async function inspectDirectCli({token, risk, number, prepare, expected}, request, evidence) {
     const current = (await request(`${CLI}/branches/master`)).commit.sha;
     assert.match(current, SHA);
@@ -38,6 +44,7 @@ async function inspectDirectCli({token, risk, number, prepare, expected}, reques
         (pr) => pr.user?.login === 'dependabot[bot]' && (!number || pr.number === number),
     );
     if (number) assert.equal(sources.length, 1, 'Expected one open Dependabot CLI PR');
+    const holds = sources.length ? await candidateHolds(request) : [];
 
     const registry = yaml.load(fs.readFileSync('dependency-policy.yml', 'utf8')).entries;
     const required = withoutInternal(
@@ -74,6 +81,11 @@ async function inspectDirectCli({token, risk, number, prepare, expected}, reques
             if (risk.exact) assert.equal(row.risk, risk.exact, 'Different risk level');
             const profile = assessment.verificationProfile;
             const changes = {direct: assessment.direct, transitive: assessment.transitive};
+            const hold = heldCliUpdate(changes, holds);
+            if (hold) {
+                row.hold = hold;
+                return row;
+            }
             if (expected) {
                 assert.equal(row.risk, expected.risk, 'Risk changed after refresh');
                 assert.equal(
@@ -189,13 +201,15 @@ async function main(env = process.env) {
     const number = Number(env.DEPENDENCY_TRAIN_PR_NUMBER || '0');
     assert.ok(Number.isSafeInteger(number) && number >= 0);
     const token = env.GH_TOKEN;
-    const request = (route) => github(route, {token});
+    const request = (route, options) => github(route, {token, ...options});
     const risk = riskSelection(env, 'cohort');
     const prepare = cliRefreshAllowed(env);
     const rows = await inspectDirectCli({token, risk, number, prepare}, request, evidence);
     const stale = prepare && selectCliRefresh(rows);
 
     if (stale) {
+        const hold = heldCliUpdate(stale.changes, await candidateHolds(request));
+        assert.ok(!hold, hold && holdMessage(hold));
         assert.ok(env.TRAIN_REFRESH_TOKEN, 'Missing the existing CLI refresh credential');
         const report = ({number: prNumber}, sha, status) => {
             fs.appendFileSync(
@@ -234,7 +248,7 @@ async function main(env = process.env) {
         '| --- | --- | --- | --- |',
     ];
     for (const row of rows) {
-        const status = row.status.replace(/[|\[\]<>\r\n]/g, ' ');
+        const status = row.hold ? holdMessage(row.hold) : row.status.replace(/[|\[\]<>\r\n]/g, ' ');
         lines.push(
             `| [CLI #${row.number}](${row.url}) | \`${row.sha}\` | ${row.risk ?? '—'} | ${row.checkUrl ? `[${status}](${row.checkUrl})` : status} |`,
         );
