@@ -12,7 +12,12 @@ const {BOT, isPreparedSource} = require('./prepare-policy');
 const {assertPreparedCI, assertPreparedDeepCI} = require('./prepare-ci');
 const {needsDeepProfile} = require('./deep-profile');
 const {writeRefreshReceipt} = require('./refresh-receipt');
-const {preparationStatus, renderPreparationStatus} = require('./open-candidate');
+const {
+    assertNotHeld,
+    candidateHolds,
+    preparationStatus,
+    renderPreparationStatus,
+} = require('./open-candidate');
 
 const REBASE = `
 mutation Rebase($id: ID!, $head: GitObjectID!) {
@@ -334,6 +339,7 @@ async function run(env) {
             return;
         }
 
+        if (plan.group) assertNotHeld(plan.group.dependency, await candidateHolds(request));
         const sources = await applyRefresh(plan, request, prepareTree, report);
         writeRefreshReceipt(plan, sources, env);
         return;
@@ -368,6 +374,9 @@ async function run(env) {
         summary(
             `- ${source.repo}#${source.number}: empty rebase onto \`${source.refreshTo}\`, eligible for closure`,
         );
+    }
+    for (const {hold, reason} of plan.blockedGroups || []) {
+        if (hold) summary(`- ${reason}`);
     }
     if (!plan.group) {
         summary('No eligible group selected. See the plan artifact for exclusions.');

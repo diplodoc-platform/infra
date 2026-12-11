@@ -55,6 +55,7 @@ const {packageRegistrationsAt} = require('./metapackage');
 const {reconciliationSeed} = require('./reconcile-lock');
 const {readReconciledInput} = require('./reconcile-source');
 const {readRefreshReceipt, waitForRefreshedGroup} = require('./refresh-receipt');
+const {assertNotHeld, candidateHolds, holdMessage, matchingHold} = require('./open-candidate');
 
 function allowlist(value) {
     const repos = (value || '')
@@ -201,7 +202,7 @@ async function graphAt(sha, request = github) {
 
 async function planTrain(
     env = process.env,
-    request = (route) => github(route, {token: env.GH_TOKEN}),
+    request = (route, options) => github(route, {...options, token: env.GH_TOKEN}),
     evidence = {fetchCheckRuns, fetchRequiredChecks},
     {
         refresh = false,
@@ -234,11 +235,14 @@ async function planTrain(
     assert.ok(!refreshed || !refresh, 'Refresh cannot consume its own receipt');
     if (env.DEPENDENCY_TRAIN_COHORT_PRS?.trim()) {
         assert.ok(!refresh, 'Refresh only supports automatically discovered groups');
-        return planCohort(env, request, evidence, {
+        const plan = await planCohort(env, request, evidence, {
             graphAt,
             assess,
             risk: riskSelection(env, 'cohort'),
         });
+        if (plan.cohort.dependency)
+            assertNotHeld(plan.cohort.dependency, await candidateHolds(request));
+        return plan;
     }
     assert.ok(
         !env.DEPENDENCY_TRAIN_COHORT_DEPENDENCY?.trim(),
@@ -272,6 +276,8 @@ async function planTrain(
         'An exact PR requires one repository',
     );
     assert.match(env.GITHUB_SHA, SHA);
+    const holds = mode === 'cohort' ? await candidateHolds(request) : [];
+    if (refreshed) assertNotHeld(refreshed.dependency, holds);
     const metapackageSha = (await request(`/repos/${OWNER}/diplodoc/branches/master`)).commit.sha;
     const graph = await graphAt(metapackageSha, request);
     const cli = graph.find((item) => item.repo === 'cli');
@@ -517,8 +523,25 @@ async function planTrain(
                 });
             }
         }
-        const rankGroups = (items) =>
-            automaticGroups(graph, items, inputs, repos, baselines, sourceVersions);
+        const rankGroups = (items) => {
+            const {
+                groups,
+                incomplete,
+                excluded: blocked,
+            } = automaticGroups(graph, items, inputs, repos, baselines, sourceVersions);
+            const deferred = [];
+            const isAvailable = ({dependency}) => {
+                const hold = matchingHold(dependency, holds);
+                if (!hold) return true;
+                deferred.push({dependency, reason: holdMessage(hold), hold});
+                return false;
+            };
+            return {
+                groups: groups.filter(isAvailable),
+                incomplete: incomplete.filter(isAvailable),
+                excluded: [...blocked, ...deferred],
+            };
+        };
         const matchesRisk = (group) => !risk.exact || group.risk === risk.exact;
         if (refresh) {
             const matchesTarget = ({dependency}) =>
@@ -594,6 +617,10 @@ async function planTrain(
                             const withSeed = rankGroups(
                                 ready ? [...sources.values()] : [...sources.values(), seed],
                             );
+                            for (const item of withSeed.excluded.filter(({hold}) => hold)) {
+                                if (!blockedGroups.some(({reason}) => reason === item.reason))
+                                    blockedGroups.push(item);
+                            }
                             const proposal = [...withSeed.groups, ...withSeed.incomplete].find(
                                 (item) =>
                                     matchesRisk(item) &&
@@ -814,6 +841,7 @@ function refreshedGroup(receipt, groups, inventory) {
 }
 
 function renderSelection(plan) {
+    const held = (plan.automaticGroups?.excluded || []).filter(({hold}) => hold);
     if (plan.schema === 2) {
         return [
             plan.automaticGroups
@@ -842,6 +870,8 @@ function renderSelection(plan) {
                 .map((node) => node.repo)
                 .join(' → ')}.`,
             '',
+            ...held.slice(0, SUMMARY_LIMIT).map(({reason}) => `- ${reason}`),
+            ...(held.length ? [''] : []),
             'All selected packages and affected consumers share one candidate. Direct CLI and VSC updates retain their separate verification paths. No merge, release or schedule is enabled.',
             '',
         ].join('\n');

@@ -23,6 +23,7 @@ function apiFixture() {
     const pulls = new Map();
     const requests = [];
     const checkCalls = [];
+    const candidateCommits = new Map();
     const prefix = '/repos/diplodoc-platform/';
 
     function addFiles(repo, sha, contents) {
@@ -110,8 +111,40 @@ function apiFixture() {
         return pr;
     }
 
+    function addHeldCandidate(plan, {number = 2509, state = 'closed'} = {}) {
+        const sha = hash(`cli#${number}`);
+        const directory = hash(`cli#${number}:plan`);
+        addFiles('cli', directory, {'plan.json': plan});
+        for (const entry of trees.get(`cli:${directory}`).tree) entry.mode = '100644';
+        trees.set(`cli:${sha}`, {
+            truncated: false,
+            tree: [{path: 'dependency-train', mode: '040000', type: 'tree', sha: directory}],
+        });
+        candidateCommits.set(sha, {sha, parents: [{sha: plan.cli.sha}]});
+        const pr = {
+            number,
+            state,
+            merged: false,
+            labels: [{name: 'dependency-train:hold'}],
+            user: {login: 'diplodoc-bot'},
+            head: {
+                sha,
+                ref: `codex/dependency-candidate-${plan.id}`,
+                repo: {full_name: 'diplodoc-platform/cli'},
+            },
+            base: {ref: 'master', repo: {full_name: 'diplodoc-platform/cli'}},
+        };
+        pulls.get('cli').push(pr);
+        return pr;
+    }
+
     const request = async (route) => {
         requests.push(route);
+        if (route.startsWith(`${prefix}cli/issues?`))
+            return pulls
+                .get('cli')
+                .filter((pr) => pr.labels?.some(({name}) => name === 'dependency-train:hold'))
+                .map((pr) => ({number: pr.number, user: pr.user, pull_request: {}}));
         assert.ok(route.startsWith(prefix), 'No unexpected host');
         const url = new URL(route, 'https://api.github.com');
         const [, , , repo, ...parts] = url.pathname.split('/');
@@ -141,6 +174,8 @@ function apiFixture() {
             return structuredClone(trees.get(`${repo}:${parts[2]}`));
         if (parts[0] === 'git' && parts[1] === 'blobs')
             return structuredClone(files.get(`${repo}:${parts[2]}`));
+        if (parts[0] === 'git' && parts[1] === 'commits')
+            return structuredClone(candidateCommits.get(parts[2]));
         if (parts.length === 2 && parts[0] === 'pulls')
             return structuredClone(
                 pulls.get(repo).find((item) => item.number === Number(parts[1])),
@@ -182,7 +217,7 @@ function apiFixture() {
         fetchRequiredChecks: async () => [{context: 'Quality', appId: 15368}],
     };
 
-    return {graph, addPull, addFiles, request, evidence, requests, checkCalls};
+    return {graph, addPull, addFiles, addHeldCandidate, request, evidence, requests, checkCalls};
 }
 
 module.exports = {apiFixture};
