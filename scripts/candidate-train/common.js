@@ -164,7 +164,7 @@ function validateWaves(plan) {
 
 async function github(
     route,
-    {token = process.env.GH_TOKEN, method = 'GET', body, apiVersion, anonymous = false} = {},
+    {token = process.env.GH_TOKEN, method = 'GET', body, apiVersion} = {},
 ) {
     assert.ok(route.startsWith('/repos/') || route === '/user' || route === '/graphql');
     const response = await fetch(`https://api.github.com${route}`, {
@@ -172,11 +172,7 @@ async function github(
         headers: {
             Accept: 'application/vnd.github+json',
             'User-Agent': 'diplodoc-infra-candidate-train',
-            ...(anonymous
-                ? {'Cache-Control': 'no-cache'}
-                : token
-                  ? {Authorization: `Bearer ${token}`}
-                  : {}),
+            ...(token ? {Authorization: `Bearer ${token}`} : {}),
             ...(apiVersion ? {'X-GitHub-Api-Version': apiVersion} : {}),
             'Content-Type': 'application/json',
         },

@@ -5,12 +5,6 @@ const fs = require('node:fs');
 const {isDeepStrictEqual} = require('node:util');
 const {OWNER, SHA, github, pages, read, validatePlan} = require('./common');
 const {readRefreshReceipt} = require('./refresh-receipt');
-const {dependencyTargets} = require('./cohort');
-
-const HOLD_LABEL = 'dependency-train:hold';
-const CLI = `/repos/${OWNER}/cli`;
-const CLI_URL = `https://github.com/${OWNER}/cli`;
-const CANDIDATE_PREFIX = 'codex/dependency-candidate-';
 
 /** Read data as Git blobs, never following a symlink or executing the candidate. */
 async function candidateFile(sha, name, request) {
@@ -40,92 +34,27 @@ function sourceIdentities(plan) {
         .sort((a, b) => a.repo.localeCompare(b.repo));
 }
 
-function isTrainCandidate(pr) {
-    return (
-        pr.user?.login === 'diplodoc-bot' &&
-        pr.head?.ref?.startsWith(CANDIDATE_PREFIX) &&
-        pr.head.repo?.full_name === `${OWNER}/cli` &&
-        pr.base?.repo?.full_name === `${OWNER}/cli` &&
-        pr.base.ref === 'master' &&
-        pr.merged !== true
-    );
-}
+/** Only replace a bot-owned immutable candidate for the exact selected group. */
+async function staleCandidate(pr, plan, request, receipt) {
+    if (
+        pr.state !== 'open' ||
+        pr.user?.login !== 'diplodoc-bot' ||
+        pr.head.repo?.full_name !== `${OWNER}/cli` ||
+        pr.base?.repo?.full_name !== `${OWNER}/cli` ||
+        pr.base.ref !== 'master' ||
+        !SHA.test(pr.head.sha)
+    )
+        return null;
 
-async function trainPlan(pr, request) {
-    assert.match(pr.head.sha, SHA);
-    const plan = validatePlan(JSON.parse(await candidateFile(pr.head.sha, 'plan.json', request)));
-    const commit = await request(`${CLI}/git/commits/${pr.head.sha}`);
-    assert.equal(pr.head.ref, `${CANDIDATE_PREFIX}${plan.id}`);
+    const old = validatePlan(JSON.parse(await candidateFile(pr.head.sha, 'plan.json', request)));
+    const commit = await request(`/repos/${OWNER}/cli/git/commits/${pr.head.sha}`);
+    assert.equal(pr.head.ref, `codex/dependency-candidate-${old.id}`);
     assert.equal(commit.sha, pr.head.sha);
     assert.deepEqual(
         commit.parents.map(({sha}) => sha),
-        [plan.cli.sha],
+        [old.cli.sha],
     );
-    return plan;
-}
 
-function hasHoldLabel(pr) {
-    return pr.labels?.some(({name}) => name === HOLD_LABEL) ?? false;
-}
-
-async function readHold(pr, request) {
-    if (!hasHoldLabel(pr) || !isTrainCandidate(pr)) return null;
-
-    const {cohort} = await trainPlan(pr, request);
-    return cohort?.dependency ? {number: pr.number, dependency: cohort.dependency} : null;
-}
-
-async function candidateHolds(request = github) {
-    // This is public CLI metadata. The Infra job token is scoped to a different repository.
-    const entries = await pages(
-        `${CLI}/issues?state=all&labels=${encodeURIComponent(HOLD_LABEL)}`,
-        (route) => request(route, {anonymous: true}),
-    );
-    const holds = [];
-    for (const entry of entries) {
-        if (!entry.pull_request || entry.user?.login !== 'diplodoc-bot') continue;
-
-        assert.ok(Number.isSafeInteger(entry.number) && entry.number > 0, 'Invalid held candidate');
-        const candidate = await request(`${CLI}/pulls/${entry.number}`);
-        assert.equal(candidate.number, entry.number);
-        const hold = await readHold(candidate, request);
-        if (hold) holds.push(hold);
-    }
-    return holds;
-}
-
-function matchingHoldTargets(targets, holds) {
-    const versions = new Set(targets.map(({name, version}) => `${name}@${version}`));
-
-    return holds.find(({dependency}) =>
-        dependencyTargets(dependency).every(({name, version}) =>
-            versions.has(`${name}@${version}`),
-        ),
-    );
-}
-
-function matchingHold(dependency, holds) {
-    if (!dependency || !holds.length) return undefined;
-    return matchingHoldTargets(dependencyTargets(dependency), holds);
-}
-
-function holdMessage({number, dependency}) {
-    const versions = dependencyTargets(dependency)
-        .map(({name, version}) => `${name}@${version}`)
-        .join(', ');
-    return `${versions} paused by ${HOLD_LABEL} on [CLI #${number}](${CLI_URL}/pull/${number})`;
-}
-
-function assertNotHeld(dependency, holds) {
-    const hold = matchingHold(dependency, holds);
-    assert.ok(!hold, hold && holdMessage(hold));
-}
-
-/** Only replace a bot-owned immutable candidate for the exact selected group. */
-async function staleCandidate(pr, plan, request, receipt) {
-    if (pr.state !== 'open' || !isTrainCandidate(pr) || !SHA.test(pr.head.sha)) return null;
-
-    const old = await trainPlan(pr, request);
     if (
         old.cli.sha === plan.cli.sha ||
         old.schema !== plan.schema ||
@@ -150,18 +79,20 @@ async function preparationStatus(plan, request = github, currentNumber, receipt)
             sourceIdentities({selected: receipt.sources}),
         );
     }
-    if (plan.cohort?.dependency)
-        assertNotHeld(plan.cohort.dependency, await candidateHolds(request));
-    const pulls = await pages(`${CLI}/pulls?state=open&base=master`, request);
-    const active = [];
-    for (const pr of pulls) {
+    const pulls = await pages(`/repos/${OWNER}/cli/pulls?state=open&base=master`, request);
+    const active = pulls.filter((pr) => {
         assert.equal(typeof pr.head?.ref, 'string', 'Missing open PR branch evidence');
-        if (!pr.head.ref.startsWith(CANDIDATE_PREFIX)) continue;
-        assert.ok(Number.isSafeInteger(pr.number) && pr.number > 0, 'Invalid open candidate');
-        if (pr.number !== currentNumber && !(await readHold(pr, request))) active.push(pr);
-    }
-    const candidates = active.map(({number}) => ({number, url: `${CLI_URL}/pull/${number}`}));
 
+        return (
+            pr.head.ref.startsWith('codex/dependency-candidate-') &&
+            (currentNumber === undefined || pr.number !== currentNumber)
+        );
+    });
+    const candidates = active.map(({number}) => {
+        assert.ok(Number.isSafeInteger(number) && number > 0, 'Invalid open candidate');
+
+        return {number, url: `https://github.com/${OWNER}/cli/pull/${number}`};
+    });
     const replacement =
         active.length === 1 ? await staleCandidate(active[0], plan, request, receipt) : null;
 
@@ -207,15 +138,4 @@ if (require.main === module) {
         });
 }
 
-module.exports = {
-    HOLD_LABEL,
-    assertNotHeld,
-    candidateFile,
-    candidateHolds,
-    hasHoldLabel,
-    holdMessage,
-    matchingHold,
-    matchingHoldTargets,
-    preparationStatus,
-    renderPreparationStatus,
-};
+module.exports = {candidateFile, preparationStatus, renderPreparationStatus};
