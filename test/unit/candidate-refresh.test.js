@@ -73,16 +73,13 @@ async function select(api, variables = env, {refresh = true, ...options} = {}) {
     }
 }
 
-test('Refresh leaves held sources untouched and selects the next stale group', async () => {
-    const original = apiFixture();
-    original.addPull('alpha', 1, {dependency: '@types/alpha'});
-    const heldPlan = await select(original, env, {refresh: false});
-
+test('Refresh skips the held source group before rebase and selects a different group', async () => {
     const api = apiFixture();
-    api.addPull('alpha', 1, {dependency: '@types/alpha', stale: true});
+    const held = api.addPull('alpha', 1, {dependency: '@types/alpha', stale: true});
     api.addPull('beta', 2, {dependency: '@types/beta', stale: true});
-    api.addHeldCandidate(heldPlan);
+    api.hold(held, {name: '@types/alpha', version: '1.1.0'});
     const examined = [];
+
     const result = await select(api, env, {
         isEmptyRebase: ({repo}) => {
             examined.push(repo);
@@ -92,7 +89,7 @@ test('Refresh leaves held sources untouched and selects the next stale group', a
 
     assert.equal(result.group.dependency.name, '@types/beta');
     assert.deepEqual(examined, ['beta']);
-    assert.match(result.blockedGroups.find(({hold}) => hold).reason, /CLI #2509/);
+    assert.match(result.blockedGroups.find(({hold}) => hold).reason, /alpha#1/);
 });
 
 test('Refresh checks stale PRs against the current package version rather than the old PR version', async () => {

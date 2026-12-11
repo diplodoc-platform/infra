@@ -11,7 +11,7 @@ const {applyDirectCliRefresh} = require('./refresh');
 const {waitForRefreshedGroup} = require('./refresh-receipt');
 const {riskSelection, riskWeight} = require('./risk');
 const {VERIFIER_APP_ID} = require('./verdict');
-const {candidateHolds, holdMessage, matchingHoldTargets} = require('./open-candidate');
+const {holdMessage, matchingHoldTargets, readSourceHold} = require('./holds');
 
 const CLI = `/repos/${OWNER}/cli`;
 const INTERNAL = 'Internal check';
@@ -44,7 +44,9 @@ async function inspectDirectCli({token, risk, number, prepare, expected}, reques
         (pr) => pr.user?.login === 'dependabot[bot]' && (!number || pr.number === number),
     );
     if (number) assert.equal(sources.length, 1, 'Expected one open Dependabot CLI PR');
-    const holds = sources.length ? await candidateHolds(request) : [];
+    const holds = (
+        await Promise.all(sources.map((pr) => readSourceHold('cli', pr, request)))
+    ).filter(Boolean);
 
     const registry = yaml.load(fs.readFileSync('dependency-policy.yml', 'utf8')).entries;
     const required = withoutInternal(
@@ -208,7 +210,9 @@ async function main(env = process.env) {
     const stale = prepare && selectCliRefresh(rows);
 
     if (stale) {
-        const hold = heldCliUpdate(stale.changes, await candidateHolds(request));
+        const pr = await request(`${CLI}/pulls/${stale.number}`);
+        const sourceHold = await readSourceHold('cli', pr, request);
+        const hold = sourceHold && heldCliUpdate(stale.changes, [sourceHold]);
         assert.ok(!hold, hold && holdMessage(hold));
         assert.ok(env.TRAIN_REFRESH_TOKEN, 'Missing the existing CLI refresh credential');
         const report = ({number: prNumber}, sha, status) => {

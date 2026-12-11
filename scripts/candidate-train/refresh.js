@@ -12,12 +12,8 @@ const {BOT, isPreparedSource} = require('./prepare-policy');
 const {assertPreparedCI, assertPreparedDeepCI} = require('./prepare-ci');
 const {needsDeepProfile} = require('./deep-profile');
 const {writeRefreshReceipt} = require('./refresh-receipt');
-const {
-    assertNotHeld,
-    candidateHolds,
-    preparationStatus,
-    renderPreparationStatus,
-} = require('./open-candidate');
+const {preparationStatus, renderPreparationStatus} = require('./open-candidate');
+const {assertSourcesNotHeld} = require('./holds');
 
 const REBASE = `
 mutation Rebase($id: ID!, $head: GitObjectID!) {
@@ -339,7 +335,8 @@ async function run(env) {
             return;
         }
 
-        if (plan.group) assertNotHeld(plan.group.dependency, await candidateHolds(request));
+        if (plan.group)
+            await assertSourcesNotHeld({cohort: plan.group}, plan.group.sources, request);
         const sources = await applyRefresh(plan, request, prepareTree, report);
         writeRefreshReceipt(plan, sources, env);
         return;

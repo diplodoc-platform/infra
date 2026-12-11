@@ -307,24 +307,22 @@ and auto-merge remain independent and are not activated here.
 
 ## Pause an exact dependency target
 
-Create the `dependency-train:hold` label in `diplodoc-platform/cli` and add it to
-the temporary CLI PR created by `diplodoc-bot`. An open or closed unmerged
-candidate supplies the exact package names and versions from its committed
-cohort plan. Add a PR comment with the reason for the hold.
+Use **Hold candidates** on the latest verified Internal Check for an open
+coordinated CLI candidate. The GitHub App adds `dependency-train:hold` and an
+exact-version record to each open source PR after confirming every source SHA
+and the operator's write permissions. The temporary CLI PR can then be closed.
 
-Morning and Refresh report the labeled CLI PR and try the next eligible group.
-A single target also pauses linked groups containing that version. A hold on
-linked updates applies only when all their exact targets are present together.
-Other versions remain eligible. The direct CLI lane also checks exact versions
-introduced in the lockfile before recommending or refreshing a PR. An open held
-candidate leaves the preparation slot free while it stays open for investigation.
+Morning and Refresh report the labeled source PR and try the next eligible
+group. A single target also pauses linked groups containing that version. A
+linked hold applies when all of its exact targets are present together. A label
+on a PR without the App's version record is informational only. Remove the
+label from the source PRs to allow the update again.
 
-Both **Merge candidates** and **Merge after failure** enforce holds, including
-ones inherited from a different CLI candidate with the same targets. Infra
-reads the holds again before each source merge, so a hold applied during a
-partial merge stops the remaining writes. Remove the label to resume selection
-on the next run. GitHub's manual merge button in source repositories remains
-governed by the repository's existing branch rules.
+**Merge candidates** and **Merge after failure** read source holds during
+preflight and before each source merge. GitHub's manual merge button in source
+repositories remains governed by the repository's existing branch rules.
+Viewer publishes the merge preflight result for each source and the first
+reason the operation stopped, keeping its link to the exact workflow run.
 
 ## Buttons and slash command on the temporary CLI PR
 

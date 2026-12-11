@@ -234,19 +234,12 @@ test('read-only authority/baseline traffic and merge mutations use separate scop
     const original = global.fetch;
     const seen = [];
     global.fetch = async (url, options) => {
-        const {pathname: route, search} = new URL(url);
+        const route = new URL(url).pathname;
         const method = options.method;
         const readonly = method === 'GET' || route === '/graphql';
-        const holdInventory = route === '/repos/diplodoc-platform/cli/issues';
-        if (holdInventory) {
-            assert.equal(method, 'GET');
-            assert.equal(options.headers.Authorization, undefined);
-            assert.equal(options.headers['Cache-Control'], 'no-cache');
-        } else {
-            assert.equal(options.headers.Authorization, `Bearer ${readonly ? 'reader' : 'writer'}`);
-        }
+        assert.equal(options.headers.Authorization, `Bearer ${readonly ? 'reader' : 'writer'}`);
         seen.push({route, readonly});
-        const data = await f.request(holdInventory ? route + search : route, {
+        const data = await f.request(route, {
             method,
             ...(options.body ? {body: JSON.parse(options.body)} : {}),
         });

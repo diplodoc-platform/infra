@@ -129,6 +129,7 @@ function fixture(risk = 'low') {
         operatorId: 7,
         authorization: undefined,
         revokeAfterMerge: false,
+        sourceHolds: new Map(),
     };
     const registrations = plan.graph.map(({repo, sha}) => ({
         directory: `packages/${repo}`,
@@ -144,16 +145,6 @@ function fixture(risk = 'low') {
         content: Buffer.from(content).toString('base64'),
     });
     const request = async (route, options = {}) => {
-        if (route.startsWith('/repos/diplodoc-platform/cli/issues?'))
-            return state.heldCandidate
-                ? [
-                      {
-                          number: state.heldCandidate.number,
-                          user: state.heldCandidate.user,
-                          pull_request: {},
-                      },
-                  ]
-                : [];
         if (route === '/graphql') {
             const item = plan.selected.find(
                 (source) => source.repo === options.body.variables.repo,
@@ -185,8 +176,18 @@ function fixture(risk = 'low') {
                 user: {login: 'maintainer', id: state.operatorId, type: 'User'},
             };
         if (tail.startsWith('check-runs/')) return state.authorization;
-        if (repo === 'cli' && tail === `pulls/${state.heldCandidate?.number}`)
-            return structuredClone(state.heldCandidate);
+        if (/^issues\/\d+\/comments\?/.test(tail)) {
+            const dependency = state.sourceHolds.get(repo);
+            return dependency
+                ? [
+                      {
+                          user: {type: 'Bot', login: 'diplodoc-app[bot]'},
+                          id: 1,
+                          body: `<!-- dependency-train:hold:v1 ${JSON.stringify(dependency)} -->`,
+                      },
+                  ]
+                : [];
+        }
         if (options.method === 'PUT') {
             state.writes.push({repo, ...options});
             if (repo === state.failRepo) throw new Error('Simulated merge failure');
@@ -265,8 +266,7 @@ function fixture(risk = 'low') {
             };
         if (tail === `git/blobs/${'6'.repeat(40)}`) return blob(planBytes);
         if (tail === `git/blobs/${'7'.repeat(40)}`) return blob(proofBytes);
-        if (tail === `git/commits/${candidate.sha}`)
-            return {sha: candidate.sha, parents: [{sha: cli.sha}]};
+        if (tail === `git/commits/${candidate.sha}`) return {parents: [{sha: cli.sha}]};
         if (tail.startsWith('git/commits/'))
             return (
                 state.commits.get(`${repo}:${tail.split('/').at(-1)}`) || {
@@ -322,42 +322,48 @@ test('dry-run preflights all sources and performs no writes', async () => {
     assert.deepEqual(f.writes, []);
 });
 
-test('a held CLI candidate rejects both merge modes before any source writes', async () => {
+function holdSource(f, repo, version = '1.1.0') {
+    f.pulls.get(repo).labels = [{name: 'dependency-train:hold'}];
+    f.sourceHolds.set(repo, {name: 'shared', version});
+}
+
+test('a held exact source prevents group merge and reports all source readiness', async () => {
     const f = fixture();
-    f.pulls.get('cli').labels = [{name: 'dependency-train:hold'}];
-    for (const overrides of [
-        {},
-        {GITHUB_ACTOR: 'diplodoc-app[bot]', REQUEST_ACTION: 'merge', REQUEST_CHECK_ID: '99'},
-    ]) {
-        await assert.rejects(f.run(true, overrides), /CLI #42 is paused by dependency-train:hold/);
-    }
+    holdSource(f, 'beta');
+
+    await assert.rejects(f.run(true), /shared@1.1.0 paused.*beta#2/);
     assert.deepEqual(f.writes, []);
+    const {readiness} = f.reports.at(-1);
+    assert.deepEqual(
+        readiness.map(({repo, status}) => [repo, status]),
+        [
+            ['alpha', 'ready'],
+            ['beta', 'blocked'],
+        ],
+    );
+    assert.match(readiness[1].reason, /dependency-train:hold/);
 });
 
-test('an earlier closed CLI candidate holds the same exact versions for a new merge', async () => {
+test('a hold for a different version still permits merge preview', async () => {
     const f = fixture();
-    f.heldCandidate = {
-        ...f.pulls.get('cli'),
-        number: 39,
-        state: 'closed',
-        labels: [{name: 'dependency-train:hold'}],
-    };
+    holdSource(f, 'beta', '1.1.1');
 
-    await assert.rejects(f.run(true), /shared@1\.1\.0 paused.*CLI #39/);
-    assert.deepEqual(f.writes, []);
+    assert.deepEqual(
+        (await f.run()).readiness.map(({status}) => status),
+        ['ready', 'ready'],
+    );
 });
 
-test('the merge rechecks a hold added after preflight before writing the next source', async () => {
+test('a source hold added during merge stops the remaining writes', async () => {
     const f = fixture();
     const request = f.request;
     f.request = async (route, options) => {
         const response = await request(route, options);
-        if (route === '/repos/diplodoc-platform/alpha/pulls/1/merge')
-            f.pulls.get('cli').labels = [{name: 'dependency-train:hold'}];
+        if (route === '/repos/diplodoc-platform/alpha/pulls/1/merge') holdSource(f, 'beta');
         return response;
     };
 
-    await assert.rejects(f.run(true), /CLI #42 is paused by dependency-train:hold/);
+    await assert.rejects(f.run(true), /dependency-train:hold/);
     assert.deepEqual(
         f.writes.map(({repo}) => repo),
         ['alpha'],

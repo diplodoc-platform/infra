@@ -17,20 +17,14 @@ const {
 } = require('./control-authorization');
 const {packageRegistrationsAt} = require('./metapackage');
 const {selectMergeMethod, rebaseTrees, verifyRebase} = require('./merge-method');
-const {
-    HOLD_LABEL,
-    assertNotHeld,
-    candidateFile,
-    candidateHolds,
-    hasHoldLabel,
-} = require('./open-candidate');
+const {candidateFile} = require('./open-candidate');
+const {assertNotHeld, readSourceHold} = require('./holds');
 
 async function readVerifiedCandidate(number, request, token, readChecks = fetchCheckRuns, options) {
     assert.ok(Number.isSafeInteger(number) && number > 0);
     const pr = await request(`/repos/${OWNER}/cli/pulls/${number}`);
     assert.equal(pr.user?.login, 'diplodoc-bot');
     assert.equal(pr.merged, false, 'Never merge a temporary CLI candidate');
-    assert.ok(!hasHoldLabel(pr), `CLI #${number} is paused by ${HOLD_LABEL}`);
     assert.equal(pr.head.repo?.full_name, `${OWNER}/cli`);
     assert.equal(pr.base.repo?.full_name, `${OWNER}/cli`);
     assert.equal(pr.base.ref, 'master');
@@ -105,7 +99,7 @@ async function verifyOpenSource(item, pr, request, token, evidence, metapackageS
     } else await requireDeepProfile(item, checks, request);
 }
 
-async function sourceReady(item, request, token, evidence, operator, metapackageSha) {
+async function sourceReady(item, request, token, evidence, operator, plan) {
     assert.ok(!['cli', 'vsc', 'infra'].includes(item.repo), 'Unsupported merge target');
     if (operator) await requireOperatorWrite(item.repo, operator, request);
     const prefix = `/repos/${OWNER}/${item.repo}`;
@@ -114,6 +108,8 @@ async function sourceReady(item, request, token, evidence, operator, metapackage
     assert.equal(pr.base.repo?.full_name, `${OWNER}/${item.repo}`);
     assert.equal(pr.base.ref, 'master');
     assert.equal(pr.head.sha, item.sha, `${item.repo}: source head changed`);
+    const hold = await readSourceHold(item.repo, pr, request);
+    if (hold) assertNotHeld(plan.cohort.dependency, [hold]);
     if (pr.merged === true) {
         const commit = await request(`${prefix}/git/commits/${pr.merge_commit_sha}`);
         if (commit.parents[0]?.sha !== item.baseSha) {
@@ -132,7 +128,7 @@ async function sourceReady(item, request, token, evidence, operator, metapackage
             commit: pr.merge_commit_sha,
         };
     }
-    await verifyOpenSource(item, pr, request, token, evidence, metapackageSha);
+    await verifyOpenSource(item, pr, request, token, evidence, plan.metapackageSha);
     const review = await request('/graphql', {
         method: 'POST',
         body: {
@@ -172,6 +168,35 @@ async function sourceReady(item, request, token, evidence, operator, metapackage
 }
 
 /** A user dispatch is the only merge entrypoint. A rerun rechecks actual merged PRs, never trusts a journal. */
+function shortReason(error) {
+    return String(error?.message || 'Verification failed')
+        .split(/\r?\n/, 1)[0]
+        .slice(0, 240);
+}
+
+function reportAnnotation(report, error, env = process.env) {
+    const data = {
+        schema: 1,
+        candidateNumber: Number(env.CANDIDATE_PR),
+        requestCheckId: Number(env.REQUEST_CHECK_ID),
+        ...(report
+            ? {
+                  candidateSha: report.candidate.sha,
+                  trainId: report.trainId,
+                  sources: report.readiness,
+              }
+            : {}),
+        ...(error ? {reason: shortReason(error)} : {}),
+    };
+    const wire = JSON.stringify(data)
+        .replaceAll('%', '%25')
+        .replaceAll('\r', '%0D')
+        .replaceAll('\n', '%0A');
+    console.log(
+        `::notice file=scripts/candidate-train/merge.js,title=Dependency train readiness::${wire}`,
+    );
+}
+
 async function mergeTrain(
     env = process.env,
     request = (route, options) =>
@@ -202,7 +227,6 @@ async function mergeTrain(
     );
     const {plan, candidate} = verified;
     const operator = await authorizeControl(env, verified, request);
-    assertNotHeld(plan.cohort.dependency, await candidateHolds(request));
     if (live) {
         assert.equal(env.CONFIRM_TRAIN_ID, plan.id, 'Confirm the exact verified train ID');
     }
@@ -216,6 +240,12 @@ async function mergeTrain(
         ...(env.REQUEST_CHECK_ID ? {requestCheckId: Number(env.REQUEST_CHECK_ID)} : {}),
         dryRun: !live,
         sources: [],
+        readiness: plan.selected.map(({repo, number, sha}) => ({
+            repo,
+            number,
+            sha,
+            status: 'unchecked',
+        })),
         complete: false,
     };
     save(report);
@@ -235,19 +265,39 @@ async function mergeTrain(
         const ordered = buildOrder(plan.graph, plan.selected)
             .map((node) => plan.selected.find((item) => item.repo === node.repo))
             .filter(Boolean);
-        // Preflight the entire indivisible group before the first write.
+        const readinessByRepo = new Map(report.readiness.map((row) => [row.repo, row]));
+        const inspect = async (item) => {
+            const row = readinessByRepo.get(item.repo);
+            try {
+                const state = await sourceReady(
+                    item,
+                    request,
+                    evidenceToken,
+                    evidence,
+                    operator,
+                    plan,
+                );
+                row.status = state.merged ? 'merged' : 'ready';
+                delete row.reason;
+                return state;
+            } catch (error) {
+                Object.assign(row, {status: 'blocked', reason: shortReason(error)});
+                throw error;
+            }
+        };
+
+        // Report every source, and keep the first failure as the reason the group stopped.
+        let blocker;
         for (const item of ordered) {
-            const {trees: _trees, ...source} = await sourceReady(
-                item,
-                request,
-                evidenceToken,
-                evidence,
-                operator,
-                plan.metapackageSha,
-            );
-            report.sources.push(source);
+            try {
+                const {trees: _trees, ...source} = await inspect(item);
+                report.sources.push(source);
+            } catch (error) {
+                blocker ||= error;
+            }
         }
         save(report);
+        if (blocker) throw blocker;
         if (!live) return report;
         for (const item of ordered) {
             const row = report.sources.find((source) => source.repo === item.repo);
@@ -269,31 +319,12 @@ async function mergeTrain(
             );
             let target;
             for (const source of ordered) {
-                const ready = await sourceReady(
-                    source,
-                    request,
-                    evidenceToken,
-                    evidence,
-                    operator,
-                    plan.metapackageSha,
-                );
+                const ready = await inspect(source);
                 if (source.repo === item.repo) target = ready;
             }
             assert.ok(
                 target && !target.merged,
                 `${item.repo}: source was merged concurrently; repeat preview`,
-            );
-
-            assertNotHeld(plan.cohort.dependency, await candidateHolds(request));
-            const candidatePr = await request(`/repos/${OWNER}/cli/pulls/${candidate.number}`);
-            assert.equal(
-                candidatePr.head.sha,
-                candidate.sha,
-                'Candidate head changed during merge',
-            );
-            assert.ok(
-                !hasHoldLabel(candidatePr),
-                `CLI #${candidate.number} is paused by ${HOLD_LABEL}`,
             );
 
             // GitHub only pins the PR head, so read the target base last.
@@ -307,6 +338,7 @@ async function mergeTrain(
             });
             assert.equal(result.merged, true, `${item.repo}: merge was refused`);
             Object.assign(row, {merged: true, commit: result.sha, mergeMethod: target.mergeMethod});
+            readinessByRepo.get(item.repo).status = 'merged';
             save(report);
             const merged = await request(`${prefix}/git/commits/${result.sha}`);
             if (target.mergeMethod === 'rebase') {
@@ -352,12 +384,18 @@ async function inventory(env = process.env) {
 
 if (require.main === module && process.argv[2] === 'inventory') {
     inventory().catch((error) => {
+        reportAnnotation(undefined, error);
         console.error(error.message);
         process.exitCode = 1;
     });
 } else if (require.main === module) {
-    mergeTrain(process.env, undefined, undefined, (report) => write('merge-progress.json', report))
+    let latestReport;
+    mergeTrain(process.env, undefined, undefined, (report) => {
+        latestReport = report;
+        write('merge-progress.json', report);
+    })
         .then((report) => {
+            reportAnnotation(report);
             if (process.env.GITHUB_OUTPUT)
                 fs.appendFileSync(
                     process.env.GITHUB_OUTPUT,
@@ -370,6 +408,7 @@ if (require.main === module && process.argv[2] === 'inventory') {
                 );
         })
         .catch((error) => {
+            reportAnnotation(latestReport, error);
             console.error(error.message);
             process.exitCode = 1;
         });

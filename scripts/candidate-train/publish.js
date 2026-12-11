@@ -281,9 +281,14 @@ function candidateBody(plan, runUrl) {
     return (
         `## Temporary dependency candidate — DO NOT MERGE OR RELEASE\n\n` +
         `Train: \`${plan.id}\`. CLI baseline: \`${plan.cli.sha}\`.\n\n` +
+        `<!-- dependency-train:source-status:start -->\n` +
         plan.selected
-            .map((item) => `- ${OWNER}/${item.repo}#${item.number}: \`${item.sha}\``)
+            .map(
+                (item) =>
+                    `- ${OWNER}/${item.repo}#${item.number}: \`${item.sha}\` — ✅ CI at preparation`,
+            )
             .join('\n') +
+        `\n<!-- dependency-train:source-status:end -->` +
         `\n\nLocal archives contain unpublished package builds; scoped overrides carry their locked runtime versions. ` +
         `Affected consumers, including client assets where needed, are rebuilt. ` +
         `Installed-resolution evidence is in \`dependency-train/proof.json\`.\n\n` +

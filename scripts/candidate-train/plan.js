@@ -55,7 +55,13 @@ const {packageRegistrationsAt} = require('./metapackage');
 const {reconciliationSeed} = require('./reconcile-lock');
 const {readReconciledInput} = require('./reconcile-source');
 const {readRefreshReceipt, waitForRefreshedGroup} = require('./refresh-receipt');
-const {assertNotHeld, candidateHolds, holdMessage, matchingHold} = require('./open-candidate');
+const {
+    assertNotHeld,
+    assertSourcesNotHeld,
+    holdMessage,
+    matchingHold,
+    readSourceHold,
+} = require('./holds');
 
 function allowlist(value) {
     const repos = (value || '')
@@ -202,7 +208,7 @@ async function graphAt(sha, request = github) {
 
 async function planTrain(
     env = process.env,
-    request = (route, options) => github(route, {...options, token: env.GH_TOKEN}),
+    request = (route) => github(route, {token: env.GH_TOKEN}),
     evidence = {fetchCheckRuns, fetchRequiredChecks},
     {
         refresh = false,
@@ -240,8 +246,7 @@ async function planTrain(
             assess,
             risk: riskSelection(env, 'cohort'),
         });
-        if (plan.cohort.dependency)
-            assertNotHeld(plan.cohort.dependency, await candidateHolds(request));
+        await assertSourcesNotHeld(plan, plan.selected, request);
         return plan;
     }
     assert.ok(
@@ -276,8 +281,7 @@ async function planTrain(
         'An exact PR requires one repository',
     );
     assert.match(env.GITHUB_SHA, SHA);
-    const holds = mode === 'cohort' ? await candidateHolds(request) : [];
-    if (refreshed) assertNotHeld(refreshed.dependency, holds);
+    const holds = [];
     const metapackageSha = (await request(`/repos/${OWNER}/diplodoc/branches/master`)).commit.sha;
     const graph = await graphAt(metapackageSha, request);
     const cli = graph.find((item) => item.repo === 'cli');
@@ -321,6 +325,12 @@ async function planTrain(
             request,
         );
         if (prepareMissing) openPulls.set(repo, pulls);
+        if (mode === 'cohort') {
+            for (const pr of pulls) {
+                const hold = await readSourceHold(repo, pr, request);
+                if (hold) holds.push(hold);
+            }
+        }
         for (const pr of pulls.filter(
             (item) =>
                 (item.user?.login === 'dependabot[bot]' ||
@@ -504,6 +514,7 @@ async function planTrain(
 
     let automaticReport;
     if (mode === 'cohort') {
+        if (refreshed) assertNotHeld(refreshed.dependency, holds);
         assert.equal(prNumber, 0, 'Use explicit cohort PRs for manual source selection');
         const baselines = new Map();
         for (const name of new Set(
