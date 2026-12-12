@@ -4,6 +4,7 @@ const {apiFixture} = require('../helpers/candidate-api');
 const {inspectDirectCli} = require('../../scripts/candidate-train/direct-cli');
 const {matchingHold} = require('../../scripts/candidate-train/holds');
 const {planTrain} = require('../../scripts/candidate-train/plan');
+const {proposalFor, renderProposal} = require('../../scripts/candidate-train/group-proposal');
 const {planId, validatePlan} = require('../../scripts/candidate-train/common');
 const {revalidateSources} = require('../../scripts/candidate-train/publish');
 const {changedInput, automaticGroups} = require('../../scripts/candidate-train/automatic-groups');
@@ -241,6 +242,9 @@ test('Morning groups nested copies by exact version, preserves holds and revalid
     const plan = await select(api);
     assert.deepEqual(plan.cohort.dependency, target);
     assert.deepEqual(plan.cohort.companions, ['alpha', 'beta']);
+    const summary = renderProposal(await proposalFor(plan, target, env, api.request));
+    assert.match(summary, /Selected transitive lockfile updates/);
+    assert.ok(summary.includes(pr.head.sha) && summary.includes('beta#2'));
     await revalidate(plan, env, api);
     api.hold(pr, target);
     assert.deepEqual((await select(api)).selected, []);

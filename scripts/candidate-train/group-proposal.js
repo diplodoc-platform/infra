@@ -12,6 +12,7 @@ const {repositoryTargets, INVENTORY_LIMIT} = require('./waves');
 const {changedInput} = require('./automatic-groups');
 const {satisfiesStable} = require('./peer-range');
 const {lockedVersion} = require('./prepare-policy');
+const {transitiveGroup} = require('./transitive');
 
 const STABLE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const OUTPUT = 'dependency-group-proposal.json';
@@ -150,6 +151,19 @@ function proposeGroup(dependency, members, sources) {
 
 async function proposalFor(plan, dependency, env, request = github) {
     assert.match(plan.metapackageSha, SHA);
+    // The direct-consumer scan below cannot rediscover nested lock paths.
+    if (
+        transitiveGroup(plan) &&
+        dependency.name === plan.cohort.dependency.name &&
+        dependency.version === plan.cohort.dependency.version
+    ) {
+        return {
+            requested: dependency,
+            metapackageSha: plan.metapackageSha,
+            risk: riskSelection(env, 'cohort'),
+            transitiveSources: plan.selected.map(({repo, number, sha}) => ({repo, number, sha})),
+        };
+    }
     const graph = await graphAt(plan.metapackageSha, request);
     const {repositories} = repositoryTargets(graph, allowlist(env.DEPENDENCY_TRAIN_REPOSITORIES));
     const risk = riskSelection(env, 'cohort');
@@ -282,6 +296,13 @@ function renderProposal(result) {
     if (!requested)
         return '## Group proposal\n\nSupply `proposal_target` to inspect one dependency at an exact version.\n';
     const intro = `## Group proposal for ${requested.name}@${requested.version}\n\nRead-only plan. Every source still needs exact-head CI before candidate preparation.\n`;
+    if (result.transitiveSources) {
+        const sources = result.transitiveSources.map(
+            ({repo, number, sha}) =>
+                `- [${repo}#${number}](https://github.com/${OWNER}/${repo}/pull/${number}) at \`${sha}\``,
+        );
+        return [intro, 'Selected transitive lockfile updates:', ...sources, ''].join('\n');
+    }
     if (!proposal) return `${intro}\n${reason}\n`;
 
     const cell = (value) =>
