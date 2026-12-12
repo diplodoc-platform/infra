@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const {createHash} = require('node:crypto');
 const {
     requireDeepProfile,
-    canRefreshBaselineMismatch,
+    canRefreshFailedProfile,
 } = require('../../scripts/candidate-train/deep-profile');
 const {assertRiskProfile} = require('../../scripts/candidate-train/risk');
 
@@ -123,6 +123,7 @@ function mismatchRequest(source, evidence, fallback) {
             return {artifacts: route.endsWith(evidence.artifact.name) ? [evidence.artifact] : []};
         if (route === run + '/attempts/2/jobs?per_page=100&page=1')
             return {jobs: [evidence.prepare, ...evidence.producers]};
+        if (route === run + '/attempts/3/jobs?per_page=100&page=1') return {jobs: []};
         if (fallback) return fallback(route);
         throw new Error(`Unexpected evidence route: ${route}`);
     };
@@ -135,7 +136,7 @@ test('baseline mismatch only authorizes refresh for one source and exact failed 
     const checks = {check_runs: [evidence.check]};
     const read = mismatchRequest(source, evidence);
     const inspect = (next = source, pinnedMeta = meta) =>
-        canRefreshBaselineMismatch(next, pinnedMeta, checks, read);
+        canRefreshFailedProfile(next, pinnedMeta, checks, read);
 
     assert.equal(await inspect(), true);
     for (const changed of [

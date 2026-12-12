@@ -151,6 +151,78 @@ test('refresh selects stale PRs only in a complete group and Morning still requi
     assert.equal((await plan()).group, null);
 });
 
+test('only Refresh can rebase a stale native source with a completed failed required check', async () => {
+    const api = apiFixture();
+    const pr = api.addPull('alpha', 1, {stale: true});
+    const current = api.addPull('beta', 2, {dependency: '@types/other'});
+    const fetchChecks = api.evidence.fetchCheckRuns;
+    let update = {conclusion: 'failure'};
+    api.evidence.fetchCheckRuns = async (...args) => {
+        const checks = await fetchChecks(...args);
+        Object.assign(checks.check_runs[0], update);
+        return checks;
+    };
+
+    assert.deepEqual(
+        (await select(api)).group.sources.map((item) => item.sha),
+        [pr.head.sha],
+    );
+    assert.deepEqual((await select(api, env, {refresh: false})).selected, []);
+    assert.equal(
+        (await select(api, env, {includeCurrent: true})).group.sources[0].sha,
+        pr.head.sha,
+    );
+    assert.equal(current.base.sha, api.graph.find((node) => node.repo === 'beta').sha);
+    for (update of [
+        {status: 'in_progress'},
+        {conclusion: 'skipped'},
+        {conclusion: 'cancelled'},
+        {head_sha: sha('f')},
+        {app: {id: 42}},
+    ]) {
+        assert.equal((await select(api)).group, null);
+    }
+    update = {conclusion: 'failure'};
+    pr.rebaseable = false;
+    assert.equal((await select(api)).group, null);
+    pr.rebaseable = true;
+    api.evidence.fetchRequiredChecks = async () => [];
+    assert.equal((await select(api)).group, null);
+});
+
+test('Refresh retries a failed comparison only after successful builds on the same attempt', async () => {
+    const api = apiFixture();
+    const pr = api.addPull('alpha', 1, {stale: true, dependency: 'postcss'});
+    const source = {repo: 'alpha', sha: pr.head.sha, profile: 'document-transform'};
+    const evidence = mismatchEvidence(source, sha('a'));
+    const request = mismatchRequest(source, evidence, api.request);
+    const jobs = [evidence.prepare, ...evidence.producers].map((job) => ({
+        ...job,
+        status: 'completed',
+        conclusion: 'success',
+    }));
+    jobs.push({...evidence.check, id: 123});
+    api.request = async (route) =>
+        route.endsWith('/attempts/2/jobs?per_page=100&page=1') ? {jobs} : request(route);
+    const fetchChecks = api.evidence.fetchCheckRuns;
+    api.evidence.fetchCheckRuns = async (...args) => {
+        const checks = await fetchChecks(...args);
+        checks.check_runs.push(evidence.check);
+        return checks;
+    };
+    const high = {...env, DEPENDENCY_TRAIN_MAX_RISK: 'high'};
+    assert.equal((await select(api, high)).group.sources[0].sha, pr.head.sha);
+    assert.equal((await select(api, high, {refresh: false})).selected.length, 0);
+    jobs[3].id++;
+    assert.equal((await select(api, high)).group, null);
+    jobs[3].id--;
+    jobs[1].conclusion = 'failure';
+    assert.equal((await select(api, high)).group, null);
+    jobs[1].conclusion = 'success';
+    jobs[2].head_sha = sha('b');
+    assert.equal((await select(api, high)).group, null);
+});
+
 test('a proved baseline mismatch makes a stale source eligible only for Refresh', async () => {
     const api = apiFixture();
     const pr = api.addPull('alpha', 1, {stale: true, dependency: 'postcss'});

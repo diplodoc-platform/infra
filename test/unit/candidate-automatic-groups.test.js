@@ -181,7 +181,7 @@ test('Morning and its publisher revalidate the refreshed group instead of select
     );
 });
 
-test('a lock-only direct version change can group, but a transitive-only change cannot', () => {
+test('direct-only helpers keep rejecting transitive updates without a Dependabot source', () => {
     const manifest = {dependencies: {direct: '^1.0.0'}};
     const lock = (direct, transitive) => ({
         packages: {
@@ -198,6 +198,100 @@ test('a lock-only direct version change can group, but a transitive-only change 
         () => changedInput(manifest, manifest, before, lock('1.0.0', '2.0.1')),
         /transitive-only/,
     );
+});
+
+function addNested(api, repo, number, stale = false, range = '^3.1.0') {
+    const pr = api.addPull(repo, number, {stale});
+    const node = api.graph.find((item) => item.repo === repo);
+    const manifest = {...node.manifest, devDependencies: {parent: '1.0.0', other: '1.0.0'}};
+    const nested = (version) => ({
+        version,
+        resolved: `https://registry.npmjs.org/minimatch/-/minimatch-${version}.tgz`,
+        integrity: 'sha512-' + Buffer.alloc(64, 1).toString('base64'),
+    });
+    const files = (version) => ({
+        'package.json': manifest,
+        'package-lock.json': {
+            lockfileVersion: 3,
+            packages: {
+                '': manifest,
+                'node_modules/minimatch': nested('10.2.6'),
+                'node_modules/parent': {
+                    version: '1.0.0',
+                    dependencies: range ? {minimatch: range} : {},
+                },
+                'node_modules/parent/node_modules/minimatch': nested(version),
+                'node_modules/other': {version: '1.0.0', dependencies: {minimatch: '^3.1.0'}},
+                'node_modules/other/node_modules/minimatch': nested(version),
+            },
+        },
+    });
+    api.addFiles(repo, node.sha, files('3.1.2'));
+    api.addFiles(repo, pr.base.sha, files('3.1.2'));
+    const head = files('3.1.5');
+    api.addFiles(repo, pr.head.sha, head);
+    return {pr, head};
+}
+
+test('Morning groups nested copies by exact version, preserves holds and revalidates for publication', async () => {
+    const api = apiFixture();
+    const {pr} = addNested(api, 'alpha', 1);
+    addNested(api, 'beta', 2);
+    const target = {name: 'minimatch', version: '3.1.5'};
+    const plan = await select(api);
+    assert.deepEqual(plan.cohort.dependency, target);
+    assert.deepEqual(plan.cohort.companions, ['alpha', 'beta']);
+    await revalidate(plan, env, api);
+    api.hold(pr, target);
+    assert.deepEqual((await select(api)).selected, []);
+    await assert.rejects(revalidate(plan, env, api));
+    api.hold(pr, {...target, version: '3.1.4'});
+    assert.equal((await select(api)).selected.length, 2);
+});
+
+test('transitive Refresh cannot omit an outdated direct consumer or manufacture its PR', async () => {
+    const api = apiFixture();
+    addNested(api, 'alpha', 1, true);
+    const refresh = () => select(api, env, {refresh: true, prepareMissing: true});
+    assert.equal((await refresh()).group.sources[0].repo, 'alpha');
+    assert.deepEqual((await select(api)).selected, []);
+    const node = api.graph.find((item) => item.repo === 'beta');
+    const manifest = {...node.manifest, dependencies: {minimatch: '^3.1.0'}};
+    api.addFiles('beta', node.sha, {
+        'package.json': manifest,
+        'package-lock.json': {
+            lockfileVersion: 3,
+            packages: {'': manifest, 'node_modules/minimatch': {version: '3.1.2'}},
+        },
+    });
+    const result = await refresh();
+    assert.equal(result.group, null);
+    assert.match(result.blockedGroups[0].reason, /beta/);
+});
+
+test('transitive selection rejects multiple targets, incompatible ranges, hidden edits and unreachable copies', async () => {
+    for (const range of ['3.1.2', null]) {
+        const api = apiFixture();
+        addNested(api, 'alpha', 1, false, range);
+        const result = await select(api);
+        assert.deepEqual(result.selected, []);
+        assert.match(result.excluded[0].reason, range ? /parent range/ : /Unreachable/);
+    }
+    for (const change of [
+        (p) => (p['node_modules/other/node_modules/minimatch'].version = '3.1.6'),
+        (p) => (p['node_modules/parent'].integrity = 'unexpected'),
+        (p) =>
+            (p['node_modules/parent/node_modules/minimatch'].resolved =
+                'https://invalid.example/file'),
+        (p) => (p['node_modules/parent/node_modules/minimatch'].integrity = ''),
+        (p) => (p['node_modules/other/node_modules/minimatch'].version = '3.1.1'),
+    ]) {
+        const api = apiFixture();
+        const {pr, head} = addNested(api, 'alpha', 1);
+        change(head['package-lock.json'].packages);
+        api.addFiles('alpha', pr.head.sha, head);
+        assert.deepEqual((await select(api)).selected, []);
+    }
 });
 
 test('Morning accepts a complete group with an Any source rule and revalidates its exact heads', async () => {

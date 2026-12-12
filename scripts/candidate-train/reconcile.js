@@ -33,6 +33,7 @@ const {runtimeArtifacts} = require('./artifacts');
 const {assembleCliLock} = require('./cli-lock');
 const {alignConsumerLocks} = require('./baseline-alignment');
 const {groupRisk} = require('./risk');
+const {transitiveGroup} = require('./transitive');
 const {
     readRefreshReceipt,
     waitForRefreshedGroup,
@@ -72,6 +73,8 @@ async function planReconciliation(plan, maxRisk, request, {baselinePatchesOnly =
     if (!plan) return {proposals: [], blockers: []};
     validatePlan(plan);
     assert.equal(plan.schema, 2);
+    // A reconciled source changes additional paths and loses the single lock target.
+    if (transitiveGroup(plan)) return {proposals: [], blockers: []};
     const {dependency} = plan.cohort;
     assert.ok(dependency);
     const readFile = (repo, sha, file) => fileAt(repo, sha, file, request);

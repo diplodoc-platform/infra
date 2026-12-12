@@ -66,9 +66,18 @@ publishes at most one CLI PR, for the first successful attempt, after the
 publisher independently rechecks that group's exact sources and payload.
 Explicit cohorts and legacy waves still prepare one candidate.
 
-A lock-only update can join an automatic group when it changes the resolved
-version of a dependency declared directly in `package.json`. A transitive-only
-update has no such direct input to identify the group and its consumers.
+Lock-only updates can also target a transitive package. Morning groups native
+Dependabot PRs that update one package to one stable version across existing,
+reachable lock paths. It checks every parent range and npm archive identity.
+Different major lines can coexist. For example, a nested minimatch 3 patch
+leaves the root minimatch 10 alone. The build checks the installed paths,
+versions and dependency trees before and after the package build.
+
+These groups use schema 2 with all sources in `companions` (up to five).
+They cover matching eligible PRs, without generating updates for unrelated
+transitive copies. Any registered direct consumers must already lock the target
+on their frozen master. Multiple target versions, mixed direct and transitive PRs,
+or additional CLI alignment require a separate pilot.
 
 After deploying the compatible internal verifier, set
 `DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED=true` to admit linked direct changes in
@@ -493,7 +502,10 @@ are available only on `infra/master`.
 
 Refresh chooses one complete dependency and version group with at least one
 stale, rebaseable, single-commit source PR. It applies the same source
-policy, green required checks on the old heads, and complete-consumer rules.
+policy and complete-consumer rules. A native Dependabot PR behind the frozen
+master can retry a completed required check failure by rebasing. Every required
+check must have finished on the old head with success or failure. Missing,
+pending, cancelled and skipped checks block this retry.
 For stale PRs, it compares the registered package version with current master,
 since that is the destination of the rebase.
 Before any write it recomputes the expected Git trees and checks the baseline
@@ -513,9 +525,11 @@ deleting branches. Only the final eligible group proceeds to preparation.
 For an otherwise eligible stale Dependabot source, Refresh can also use
 Testpack's verified baseline mismatch to prepare the group. The finding must
 match the exact source, old base, target, metapackage, profile and workflow
-attempt. Testpack must have stopped before executing either build. A comparison
-failure or missing evidence alone never authorizes this recovery. The source
-still needs green checks and a new successful deep comparison after the rebase.
+attempt. Testpack must have stopped before executing either build. Alternatively,
+Refresh can retry a failed trusted comparison if metadata resolution and both
+builds succeeded in that exact attempt. A failed producer does not qualify.
+The source still needs green checks and a new successful deep comparison after
+the rebase.
 
 The next Morning independently checks source policy and required checks on the
 new heads. Refresh never treats old CI as evidence for the new commits. If the

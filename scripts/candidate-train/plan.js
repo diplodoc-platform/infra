@@ -11,7 +11,12 @@ const {
     classifyVersionChange,
 } = require('../dependency-policy-review');
 const {filterEntriesForRepo} = require('../generate-dependency-policy');
-const {fetchRequiredChecks, fetchCheckRuns, deriveChecksGreen} = require('../auto-merge');
+const {
+    fetchRequiredChecks,
+    fetchCheckRuns,
+    deriveChecksGreen,
+    latestRequiredRun,
+} = require('../auto-merge');
 const {
     OWNER,
     SHA,
@@ -40,7 +45,7 @@ const {planCohort} = require('./cohort-plan');
 const {changedInput, automaticGroups} = require('./automatic-groups');
 const {declares, dependencyTargets} = require('./cohort');
 const {riskSelection, groupRisk, assertRiskAllowed} = require('./risk');
-const {requireDeepProfile, canRefreshBaselineMismatch} = require('./deep-profile');
+const {requireDeepProfile, canRefreshFailedProfile} = require('./deep-profile');
 const {DEEP_PROFILES} = require('../dependency-verification-profiles');
 const {
     isPreparedSource,
@@ -55,6 +60,7 @@ const {packageRegistrationsAt} = require('./metapackage');
 const {reconciliationSeed} = require('./reconcile-lock');
 const {readReconciledInput} = require('./reconcile-source');
 const {readRefreshReceipt, waitForRefreshedGroup} = require('./refresh-receipt');
+const {transitiveGroup} = require('./transitive');
 const {
     assertNotHeld,
     assertSourcesNotHeld,
@@ -404,11 +410,21 @@ async function planTrain(
                             oldLock,
                             newLock,
                             linked && !isPreparedSource(pr),
+                            pr.user.login === 'dependabot[bot]' &&
+                                pr.head.ref?.startsWith('dependabot/') &&
+                                files.length === 1 &&
+                                files[0].filename === 'package-lock.json' &&
+                                files[0].status === 'modified',
                         );
+                    const transitive = !declares(after, input.name);
                     for (const {name} of dependencyTargets(input)) {
                         assert.ok(
-                            declares(proposedBase, name),
-                            `${name} is no longer a direct dependency on master`,
+                            transitive
+                                ? !declares(proposedBase, name)
+                                : declares(proposedBase, name),
+                            transitive
+                                ? `${name} is now direct on master`
+                                : `${name} is no longer a direct dependency on master`,
                         );
                     }
                     const key = `${repo}#${pr.number}`;
@@ -442,6 +458,7 @@ async function planTrain(
                     pr.user?.login === 'dependabot[bot]' &&
                     pr.head.ref?.startsWith('dependabot/') &&
                     input &&
+                    declares(after, input.name) &&
                     !input.related &&
                     target === `${input.name}@${input.version}`
                 ) {
@@ -471,10 +488,32 @@ async function planTrain(
                     repo,
                     'master',
                 );
+                // Only a stale native source can retry completed failures. Missing,
+                // pending or skipped checks are never evidence, even for a rebase.
+                const retryable =
+                    refresh &&
+                    stale &&
+                    workspacePackage.sha === current &&
+                    pr.user.login === 'dependabot[bot]' &&
+                    pr.head.ref.startsWith('dependabot/');
+                const publisher = {allowUnboundPublisher: true};
+                const green = deriveChecksGreen(checks, requiredChecks, pr.head.sha, publisher);
                 assert.ok(
-                    deriveChecksGreen(checks, requiredChecks, pr.head.sha, {
-                        allowUnboundPublisher: true,
-                    }),
+                    green ||
+                        (retryable &&
+                            requiredChecks.length &&
+                            requiredChecks.every((check) => {
+                                const run = latestRequiredRun(
+                                    checks.check_runs,
+                                    check,
+                                    pr.head.sha,
+                                    publisher,
+                                );
+                                return (
+                                    run?.status === 'completed' &&
+                                    ['success', 'failure'].includes(run.conclusion)
+                                );
+                            })),
                     'Required exact-head CI is not green',
                 );
                 assert.ok(
@@ -482,6 +521,7 @@ async function planTrain(
                     'Invalid source PR date',
                 );
                 const item = {
+                    ...(input && !declares(after, input.name) ? {transitive: true} : {}),
                     ...(isPreparedSource(pr) ? {prepared: true} : {}),
                     ...(reconciliation ? {reconciles: reconciliation.seed} : {}),
                     repo,
@@ -498,10 +538,8 @@ async function planTrain(
                     await requireDeepProfile(item, checks, request);
                 } catch (error) {
                     if (
-                        !stale ||
-                        pr.user.login !== 'dependabot[bot]' ||
-                        workspacePackage.sha !== item.refreshTo ||
-                        !(await canRefreshBaselineMismatch(item, metapackageSha, checks, request))
+                        !retryable ||
+                        !(await canRefreshFailedProfile(item, metapackageSha, checks, request))
                     )
                         throw error;
                 }
@@ -746,6 +784,7 @@ async function planTrain(
                     assess,
                     risk,
                     automatic: true,
+                    transitive: group.transitive,
                     baseline: group.baseline || [],
                     linkedDependency: group.dependency.related ? group.dependency : undefined,
                 },
@@ -862,7 +901,9 @@ function renderSelection(plan) {
             `${plan.selected.length} exact source PRs; the group is indivisible and is **not yet verified**.`,
             ...(plan.cohort.dependency
                 ? [
-                      `Shared dependency: **${dependencyTargets(plan.cohort.dependency)
+                      `${transitiveGroup(plan) ? 'Transitive lock update' : 'Shared dependency'}: **${dependencyTargets(
+                          plan.cohort.dependency,
+                      )
                           .map(({name, version}) => `${name}@${version}`)
                           .join(', ')}**.`,
                       '',

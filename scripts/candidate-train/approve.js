@@ -10,6 +10,7 @@ const {APP_RECONCILE_AUTHOR, reconciliationSeed} = require('./reconcile-lock');
 const {readReconciledInput} = require('./reconcile-source');
 const {fetchCheckRuns, fetchRequiredChecks} = require('../auto-merge');
 const {groupRisk, riskWeight} = require('./risk');
+const {transitiveGroup} = require('./transitive');
 
 const CLI = `/repos/${OWNER}/cli`;
 
@@ -77,7 +78,8 @@ async function reviewTarget(item, plan, request, token, evidence) {
     const reconcile = pr.user?.login === APP_RECONCILE_AUTHOR && reconciliationSeed(pr);
     const alignment = plan.cohort?.companions?.includes(item.repo);
     const prepared = isPreparedSource(pr);
-    if (alignment) assert.ok(prepared, 'Unexpected alignment PR author');
+    if (transitiveGroup(plan)) assert.equal(pr.user?.login, 'dependabot[bot]');
+    else if (alignment) assert.ok(prepared, 'Unexpected alignment PR author');
     assert.ok(
         reconcile ||
             prepared ||

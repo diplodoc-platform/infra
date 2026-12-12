@@ -2,6 +2,8 @@
 
 const assert = require('node:assert/strict');
 const {sharedDependenciesFor} = require('./cohort');
+const {transitiveGroup, reachable, parentEdges} = require('./transitive');
+const {packageName} = require('./reconcile-lock');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -393,6 +395,34 @@ function cloneAt(node, destination) {
 
 /** Check the common build input and its canonical tree, including dev-only inputs. */
 function verifyCohortInput(plan, node, lock, directory) {
+    if (transitiveGroup(plan) && plan.cohort.companions.includes(node.repo)) {
+        const {name, version} = plan.cohort.dependency;
+        const owned = reachable(lock);
+        const paths = [...owned].filter(
+            (key) => packageName(key) === name && lock.packages[key].version === version,
+        );
+        const edges = parentEdges(lock);
+        assert.ok(paths.length, `Missing locked transitive input: ${name}@${version}`);
+        for (const key of paths) {
+            const location = path.join(directory, key);
+            for (const {parent} of edges.get(key)) {
+                if (!owned.has(parent)) continue;
+                const actual = installed(directory, path.join(directory, parent), name);
+                assert.equal(
+                    actual?.directory,
+                    location,
+                    `Installed transitive path changed: ${key}`,
+                );
+                assert.equal(
+                    actual.manifest.version,
+                    version,
+                    `Installed transitive input changed: ${key}`,
+                );
+            }
+            verifyLockedTree(directory, location, lock, new Set(), key);
+        }
+        return;
+    }
     const targets = sharedDependenciesFor(plan, node.repo);
     if (!targets.length) return;
     for (const {name, version} of targets)
