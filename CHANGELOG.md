@@ -1,5 +1,33 @@
 # Changelog
 
+## [2.6.0](https://github.com/diplodoc-platform/infra/compare/v2.5.0...v2.6.0) (2026-12-12)
+
+
+### Features
+
+* **deps:** hold exact source updates and report merge readiness ([e1d62a4](https://github.com/diplodoc-platform/infra/commit/e1d62a43089f6a8e1609b962035be12dacd1aa23))
+* **deps:** pause candidate train targets with a CLI label ([46f91b6](https://github.com/diplodoc-platform/infra/commit/46f91b62b5b8176e64c124cd23e948c55e0073a4))
+* **deps:** prepare coordinated pin updates with deep verification ([2ecea7d](https://github.com/diplodoc-platform/infra/commit/2ecea7d7c96045eff2e47e8bdd797da924163034))
+* **deps:** propose minimum coordinated groups in dry runs ([e1647ba](https://github.com/diplodoc-platform/infra/commit/e1647ba508f820e8d674c724c91b065fd2c090a6))
+* **deps:** refresh stale failed checks and verify transitive lock updates ([8f655dd](https://github.com/diplodoc-platform/infra/commit/8f655dd800697f21caaeb45ac49d55ef2cc2864a))
+* **deps:** require an explicit receipt for document failure merges ([c21a4ae](https://github.com/diplodoc-platform/infra/commit/c21a4ae464fe88be8e5044d6360c623d6930c18d))
+* verify linked dependency updates in one candidate train ([1b2e452](https://github.com/diplodoc-platform/infra/commit/1b2e452fcc13fd5d022a85f19e96b0743763a18b))
+
+
+### Bug Fixes
+
+* accept exact Testpack evidence for manual cohorts ([9e8814e](https://github.com/diplodoc-platform/infra/commit/9e8814e84a36a6d62f576ca999f8ed91da31d982))
+* **deps:** close obsolete PRs during refresh ([a97fbac](https://github.com/diplodoc-platform/infra/commit/a97fbac7e45ac67c1d23ba4f8c91f76b2d4422f5))
+* **deps:** let Morning resolve eligible candidate blockers ([95b4d91](https://github.com/diplodoc-platform/infra/commit/95b4d919aaa419ac3e74de4119a85c9eac7f9722))
+* **deps:** prepare frozen CLI baseline alignments in Morning ([c33303d](https://github.com/diplodoc-platform/infra/commit/c33303ddeabee8514b2cf3c3afddcfbce053737d))
+* **deps:** publish cohorts without existing source PRs ([987c931](https://github.com/diplodoc-platform/infra/commit/987c931d0b3c0850af40fa15ffb0a40dfe3c3db4))
+* **deps:** refresh stale PRs after verified baseline mismatch ([d16ec57](https://github.com/diplodoc-platform/infra/commit/d16ec57562f545747ecf1c4db2826b0b4670547c))
+* **deps:** retain diplodoc-bot as the alignment PR author ([7cb916d](https://github.com/diplodoc-platform/infra/commit/7cb916d56d607b421649dde441bbe6a04e9535cd))
+* **deps:** show selected transitive sources in the dry-run summary ([372551e](https://github.com/diplodoc-platform/infra/commit/372551ee9231986149b8af9f9cd0092e42239cdd))
+* **deps:** tolerate concurrent Refresh temporary cleanup ([e0ad7dc](https://github.com/diplodoc-platform/infra/commit/e0ad7dc7d7ce8f0e109de7ebab4aba2ce1c6f88a))
+* **deps:** verify alignment PRs as part of the Morning group ([459ff9c](https://github.com/diplodoc-platform/infra/commit/459ff9c65a1409487f6bddefc27ea10e6ff99637))
+* **distribution:** restore auto-merge for consumer updates ([09cb4ae](https://github.com/diplodoc-platform/infra/commit/09cb4ae998ca58f67e18b04d67d602175dbcab3e))
+
 ## [2.5.0](https://github.com/diplodoc-platform/infra/compare/v2.4.0...v2.5.0) (2026-12-07)
 
 
