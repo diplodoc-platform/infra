@@ -91,8 +91,8 @@ function baselineMismatchName(item, run, metapackageSha) {
     return `dependency-baseline-mismatch-${run.id}-${run.run_attempt}-${digest}`;
 }
 
-// This verdict authorizes only a refresh. It is never successful comparison evidence.
-async function canRefreshBaselineMismatch(item, metapackageSha, checks, request) {
+// A failed comparison may authorize one rebase, never a build or merge.
+async function canRefreshFailedProfile(item, metapackageSha, checks, request) {
     if (
         !needsDeepProfile(item) ||
         !SHA.test(item.refreshTo || '') ||
@@ -105,14 +105,6 @@ async function canRefreshBaselineMismatch(item, metapackageSha, checks, request)
     const {prefix, id, run} = await verifiedRun(item, check, request);
     if (run.status !== 'completed' || run.conclusion !== 'failure') return false;
 
-    const artifactName = baselineMismatchName(item, run, metapackageSha);
-    const result = await request(
-        `${prefix}${id}/artifacts?name=${encodeURIComponent(artifactName)}`,
-    );
-    if (result.artifacts?.length !== 1) return false;
-    const [artifact] = result.artifacts;
-    if (artifact.name !== artifactName || artifact.expired !== false) return false;
-
     const stages = await pages(`${prefix}${id}/attempts/${run.run_attempt}/jobs`, async (route) => {
         const response = await request(route);
         return response.jobs;
@@ -124,6 +116,27 @@ async function canRefreshBaselineMismatch(item, metapackageSha, checks, request)
                 step.name === name && step.status === 'completed' && step.conclusion === conclusion,
         );
     const prepare = stages.filter((job) => job.name === PREPARE);
+    if (prepare.length === 1 && prepare[0].conclusion === 'success') {
+        return [PREPARE, ...PRODUCERS, COMPARISON].every((name) => {
+            const jobs = stages.filter((job) => job.name === name);
+            const [job] = jobs;
+            return (
+                jobs.length === 1 &&
+                job.head_sha === item.sha &&
+                job.status === 'completed' &&
+                (name === COMPARISON
+                    ? check.details_url.endsWith(`/job/${job.id}`) && job.conclusion === 'failure'
+                    : job.conclusion === 'success')
+            );
+        });
+    }
+    const artifactName = baselineMismatchName(item, run, metapackageSha);
+    const result = await request(
+        `${prefix}${id}/artifacts?name=${encodeURIComponent(artifactName)}`,
+    );
+    if (result.artifacts?.length !== 1) return false;
+    const [artifact] = result.artifacts;
+    if (artifact.name !== artifactName || artifact.expired !== false) return false;
     return (
         prepare.length === 1 &&
         prepare[0].head_sha === item.sha &&
@@ -141,4 +154,4 @@ async function canRefreshBaselineMismatch(item, metapackageSha, checks, request)
     );
 }
 
-module.exports = {requireDeepProfile, needsDeepProfile, deepProfileRun, canRefreshBaselineMismatch};
+module.exports = {requireDeepProfile, needsDeepProfile, deepProfileRun, canRefreshFailedProfile};

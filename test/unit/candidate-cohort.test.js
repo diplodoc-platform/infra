@@ -283,4 +283,43 @@ test('the common dev build input and its transitive tree retain exact canonical 
     fs.rmSync(directory, {recursive: true, force: true});
 });
 
+test('a hoisted version cannot mask a missing or incorrect nested installation or child', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'nested-input-'));
+    const node = {repo: 'alpha'};
+    const plan = {
+        selected: [node],
+        cohort: {companions: ['alpha'], dependency: {name: 'nested', version: '3.1.5'}},
+    };
+    const lock = {
+        lockfileVersion: 3,
+        packages: {
+            '': {devDependencies: {parent: '1.0.0'}},
+            'node_modules/parent': {version: '1.0.0', dependencies: {nested: '^3.1.0'}},
+            'node_modules/parent/node_modules/nested': {
+                version: '3.1.5',
+                dependencies: {child: '^1.0.0'},
+            },
+            'node_modules/child': {version: '1.0.0'},
+        },
+    };
+    const put = (key, name, version) => {
+        fs.mkdirSync(path.join(directory, key), {recursive: true});
+        write(path.join(directory, key, 'package.json'), {name, version});
+    };
+    const verify = () => verifyCohortInput(plan, node, lock, directory);
+    try {
+        put('node_modules/nested', 'nested', '3.1.5');
+        assert.throws(verify, /path changed/);
+        put('node_modules/parent/node_modules/nested', 'nested', '3.1.2');
+        assert.throws(verify, /input changed/);
+        put('node_modules/parent/node_modules/nested', 'nested', '3.1.5');
+        put('node_modules/child', 'child', '1.0.1');
+        assert.throws(verify, /mismatch/);
+        put('node_modules/child', 'child', '1.0.0');
+        verify();
+    } finally {
+        fs.rmSync(directory, {recursive: true, force: true});
+    }
+});
+
 module.exports = {tests};

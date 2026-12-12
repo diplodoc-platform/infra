@@ -18,6 +18,7 @@ const {assess} = require('./plan');
 const {readPolicy} = require('./prepare-lock');
 const {BOT, isPreparedSource} = require('./prepare-policy');
 const {declares, dependencyTargets} = require('./cohort');
+const {transitiveGroup} = require('./transitive');
 const {waitForRefreshedGroup} = require('./refresh-receipt');
 const {assertPreparedCI, assertPreparedDeepCI} = require('./prepare-ci');
 const {needsDeepProfile} = require('./deep-profile');
@@ -204,7 +205,15 @@ async function inspectBaselines(plan, request, maxRisk) {
         readLock(plan.cli),
         Promise.all(refs.map(async (node) => [node.repo, await readLock(node)])),
     ]);
-    return alignConsumerLocks(plan, cli, new Map(locks), {registry: readPolicy(), maxRisk});
+    const proposals = alignConsumerLocks(plan, cli, new Map(locks), {
+        registry: readPolicy(),
+        maxRisk,
+    });
+    assert.ok(
+        !transitiveGroup(plan) || !proposals.length,
+        'Transitive groups require a separately aligned CLI baseline',
+    );
+    return proposals;
 }
 
 function render(proposals) {

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
+const {transitiveGroup} = require('./transitive');
 const {
     OWNER,
     MAX_GROUP_ATTEMPTS,
@@ -239,7 +240,7 @@ async function revalidateSources(plan, env, request = github, evidence) {
         request,
         evidence,
     );
-    if (plan.cohort.companions?.length) {
+    if (plan.cohort.companions?.length && !transitiveGroup(canonical)) {
         assert.ok(automatic, 'Only automatic plans can add alignment PRs');
         const sources = plan.cohort.companions.map((repo) =>
             plan.selected.find((source) => source.repo === repo),

@@ -12,13 +12,14 @@ const {requireDeepProfile} = require('./deep-profile');
 const {parseManualTestpackRuns, verifyManualTestpack} = require('./manual-testpack');
 const {MAX_EXTRA_DEPENDENCIES, reconciliationSeed} = require('./reconcile-lock');
 const {readReconciledInput} = require('./reconcile-source');
+const {transitiveInput} = require('./transitive');
 
 /** Select the entire explicit group or fail; this path is unavailable to schedules. */
 async function planCohort(
     env,
     request,
     evidence,
-    {graphAt, assess, risk, automatic = false, baseline = [], linkedDependency},
+    {graphAt, assess, risk, automatic = false, baseline = [], linkedDependency, transitive},
 ) {
     if (automatic) {
         assert.ok(['schedule', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME));
@@ -140,7 +141,12 @@ async function planCohort(
             deriveChecksGreen(checks, required, pr.head.sha, {allowUnboundPublisher: true}),
             `${repo}#${number}: required exact-head CI is not green`,
         );
-        if (linkedDependency) verifyTargets(repo, after, newLock);
+        if (transitive) {
+            assert.ok(automatic && !linkedDependency && pr.user.login === 'dependabot[bot]');
+            const target = transitiveInput(before, after, oldLock, newLock);
+            assert.equal(target.name, dependency);
+            versions.add(target.version);
+        } else if (linkedDependency) verifyTargets(repo, after, newLock);
         else if (dependency) {
             const version = newLock.packages[`node_modules/${dependency}`]?.version;
             assert.ok(version, `${repo}: missing canonical cohort dependency`);
@@ -178,6 +184,7 @@ async function planCohort(
     );
     const cohort = {
         requests,
+        ...(transitive ? {companions: requests.map(({repo}) => repo).sort()} : {}),
         ...(dependency
             ? {dependency: linkedDependency || {name: dependency, version: [...versions][0]}}
             : {}),

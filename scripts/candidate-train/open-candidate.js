@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const {isDeepStrictEqual} = require('node:util');
 const {OWNER, SHA, github, pages, read, validatePlan} = require('./common');
 const {readRefreshReceipt} = require('./refresh-receipt');
+const {transitiveGroup} = require('./transitive');
 
 /** Read data as Git blobs, never following a symlink or executing the candidate. */
 async function candidateFile(sha, name, request) {
@@ -73,7 +74,9 @@ async function preparationStatus(plan, request = github, currentNumber, receipt)
         assert.equal(plan.cli.sha, receipt.cliSha);
         assert.equal(plan.metapackageSha, receipt.metapackageSha);
         assert.deepEqual(plan.cohort.dependency, receipt.dependency);
-        const primary = plan.selected.filter(({repo}) => !plan.cohort.companions?.includes(repo));
+        const primary = transitiveGroup(plan)
+            ? plan.selected
+            : plan.selected.filter(({repo}) => !plan.cohort.companions?.includes(repo));
         assert.deepEqual(
             sourceIdentities({selected: primary}),
             sourceIdentities({selected: receipt.sources}),

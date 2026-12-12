@@ -3,9 +3,10 @@
 const assert = require('node:assert/strict');
 const {declares, dependencyTargets, linkedFamily, validateDependencyTargets} = require('./cohort');
 const {groupRisk, riskWeight} = require('./risk');
+const {transitiveInput} = require('./transitive');
 
-/** A group updates one direct input; unrelated lock changes still pass the full policy check. */
-function changedInput(before, after, oldLock, newLock, linked = false) {
+/** Only the native lock-only discovery path may infer a transitive target. */
+function changedInput(before, after, oldLock, newLock, linked = false, allowTransitive = false) {
     const names = new Set();
     for (const section of [
         'dependencies',
@@ -22,10 +23,8 @@ function changedInput(before, after, oldLock, newLock, linked = false) {
                 names.add(name);
         }
     }
-    assert.ok(
-        names.size,
-        'Automatic groups cannot select a transitive-only update (no changed direct dependency)',
-    );
+    if (!names.size && allowTransitive) return transitiveInput(before, after, oldLock, newLock);
+    assert.ok(names.size, 'A transitive-only update requires a native Dependabot lockfile PR');
     assert.ok(
         names.size === 1 || (linked && linkedFamily([...names])),
         'Automatic groups require exactly one changed direct dependency or a supported linked family',
@@ -73,6 +72,16 @@ function automaticGroups(
     );
     for (const {dependency, candidates: seeds} of buckets.values()) {
         const targets = dependencyTargets(dependency);
+        const transitive = seeds.some((item) => item.transitive);
+        if (
+            transitive &&
+            (seeds.length > 5 ||
+                !seeds.every((item) => item.transitive) ||
+                new Set(seeds.map((item) => item.repo)).size !== seeds.length)
+        ) {
+            excluded.push({dependency, reason: 'Ambiguous, mixed or oversized transitive group'});
+            continue;
+        }
         if (!dependency.related && linkedTargets.has(`${dependency.name}@${dependency.version}`))
             continue;
 
@@ -91,6 +100,7 @@ function automaticGroups(
                   const source = consumers.find((node) => node.repo === item.repo);
                   const provides = sourceVersions.get(key);
                   return (
+                      !item.transitive &&
                       source &&
                       provides &&
                       dependencyTargets(input).every(({name, version}) =>
@@ -129,6 +139,7 @@ function automaticGroups(
                 reason: `Missing or ambiguous eligible PRs: ${remainders.join(', ')}`,
             });
             if (
+                transitive ||
                 dependency.related ||
                 !candidates.some((item) => !item.prepared) ||
                 remainders.some(
@@ -147,6 +158,7 @@ function automaticGroups(
             continue;
         const group = {
             dependency,
+            ...(transitive ? {transitive: true} : {}),
             risk: groupRisk(candidates),
             requests: candidates
                 .map(({repo, number}) => ({repo, number}))
