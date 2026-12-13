@@ -681,11 +681,11 @@ test('a PR planned for rebase that now has an empty patch fails before any rebas
     assert.deepEqual(f.writes, []);
 });
 
-test('confirms a stale mutation response by reading the PR before verifying the new head', async () => {
+test('confirms a stale mutation response even when GitHub takes 90 seconds to expose the new head', async () => {
     const f = applicationFixture();
-    const seen = [];
-    const pauses = [];
     const {first} = f;
+    let elapsed = 0;
+    let polls = 0;
 
     const request = async (route, options) => {
         const response = await f.request(route, options);
@@ -694,8 +694,8 @@ test('confirms a stale mutation response by reading the PR before verifying the 
             response.data.updatePullRequestBranch.pullRequest.baseRefOid = first.baseSha;
         }
         if (route.endsWith('/alpha/pulls/1') && f.writes.length === 1) {
-            seen.push(response.head.sha);
-            if (seen.length === 2) {
+            polls++;
+            if (elapsed >= 90_000) {
                 response.head.sha = f.refreshed.get(first.repo);
                 response.base.sha = first.refreshTo;
             }
@@ -703,19 +703,20 @@ test('confirms a stale mutation response by reading the PR before verifying the 
         return response;
     };
 
-    const sources = await applyRefresh(f.plan, request, f.prepare, undefined, (ms) =>
-        pauses.push(ms),
-    );
+    const sources = await applyRefresh(f.plan, request, f.prepare, undefined, async (ms) => {
+        elapsed += ms;
+    });
     assert.equal(sources[0].sha, f.refreshed.get(first.repo));
     assert.equal(sources[0].baseSha, first.refreshTo);
-    assert.deepEqual(seen, [first.sha, first.sha]);
-    assert.deepEqual(pauses, [1000]);
+    assert.ok(polls > 5);
+    assert.ok(elapsed >= 90_000 && elapsed < 105_000);
     assert.deepEqual(f.writes, ['alpha', 'gamma']);
     assert.deepEqual(f.verified, f.writes);
 });
 
 test('a rebase that never exposes a new head makes no further writes', async () => {
     const f = applicationFixture();
+    let elapsed = 0;
     const request = async (route, options) => {
         const response = await f.request(route, options);
         if (route === '/graphql') {
@@ -725,11 +726,14 @@ test('a rebase that never exposes a new head makes no further writes', async () 
     };
 
     await assert.rejects(
-        applyRefresh(f.plan, request, f.prepare, undefined, async () => {}),
+        applyRefresh(f.plan, request, f.prepare, undefined, async (ms) => {
+            elapsed += ms;
+        }),
         /alpha#1: GitHub did not expose a new head/,
     );
     assert.deepEqual(f.writes, ['alpha']);
     assert.deepEqual(f.verified, []);
+    assert.equal(elapsed, 180_000);
 });
 
 test('a moved fresh peer, moved baseline, or conflicting patch prevents any write', async () => {
