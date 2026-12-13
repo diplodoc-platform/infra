@@ -15,6 +15,9 @@ const {writeRefreshReceipt} = require('./refresh-receipt');
 const {preparationStatus, renderPreparationStatus} = require('./open-candidate');
 const {assertSourcesNotHeld} = require('./holds');
 
+// GitHub can take over a minute to expose a successful rebase through the PR API.
+const REBASE_HEAD_POLL_DELAYS_MS = [0, 1000, 2000, 4000, 8000, ...Array(11).fill(15000)];
+
 const REBASE = `
 mutation Rebase($id: ID!, $head: GitObjectID!) {
   updatePullRequestBranch(input: {
@@ -161,7 +164,7 @@ async function readRebasedHead(source, id, request, sleep) {
     const route = `/repos/${OWNER}/${source.repo}/pulls/${source.number}`;
 
     // The mutation can succeed before GitHub returns the updated PR head.
-    for (const wait of [0, 1000, 2000, 4000, 8000]) {
+    for (const wait of REBASE_HEAD_POLL_DELAYS_MS) {
         if (wait) await sleep(wait);
         const pr = await request(route);
         assert.equal(pr.node_id, id, `${name}: PR identity changed after rebase`);
@@ -175,7 +178,7 @@ async function readRebasedHead(source, id, request, sleep) {
     }
 
     throw new Error(
-        `${name}: GitHub did not expose a new head after rebase. Start a fresh Refresh to check the current PR head.`,
+        `${name}: GitHub did not expose a new head after rebase within the polling window. Previous SHA: ${source.sha}. Check the PR before running a fresh Refresh.`,
     );
 }
 
