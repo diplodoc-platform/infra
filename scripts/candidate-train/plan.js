@@ -55,7 +55,7 @@ const {
     validatePreparedLock,
     validatePinSeed,
 } = require('./prepare-policy');
-const {findPreparation} = require('./prepare-plan');
+const {findPreparation, retargetGroup} = require('./prepare-plan');
 const {packageRegistrationsAt} = require('./metapackage');
 const {reconciliationSeed} = require('./reconcile-lock');
 const {readReconciledInput} = require('./reconcile-source');
@@ -621,6 +621,7 @@ async function planTrain(
                 baseline: group.baseline || [],
                 ...(group.missing ? {missing: group.missing} : {}),
                 ...(group.pinSeed ? {pinSeed: group.pinSeed} : {}),
+                ...(group.replacements ? {replacements: group.replacements} : {}),
             });
             const obsolete = [];
             const inspected = new Set();
@@ -647,9 +648,27 @@ async function planTrain(
                             .filter(isPreparedSource)
                             .map((pr) => pr.head.ref),
                     );
-                    const candidates = incomplete.filter(
-                        (item) => matchesTarget(item) && matchesRisk(item),
-                    );
+                    const candidates = [];
+                    for (const item of incomplete) {
+                        if (!matchesRisk(item)) continue;
+                        const {name} = item.dependency;
+                        if (target && !target.startsWith(`${name}@`)) continue;
+                        if (target && !matchesTarget(item) && declares(cli.manifest, name))
+                            cliLock ||= JSON.parse(
+                                await readSource('cli', cli.sha, 'package-lock.json'),
+                            );
+                        const replacement = retargetGroup(item, {
+                            graph,
+                            baselines,
+                            sources,
+                            inputs,
+                            holds,
+                            target,
+                            cliVersion: cliLock?.packages[`node_modules/${name}`]?.version,
+                        });
+                        if (replacement) candidates.push(replacement);
+                        else if (matchesTarget(item)) candidates.push(item);
+                    }
                     // A verified pin seed supplies the target even when its own CI is red.
                     // Every replacement must be independently prepared and checked.
                     if (pinSeeds.length === 1) {

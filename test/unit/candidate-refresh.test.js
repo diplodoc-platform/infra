@@ -5,7 +5,10 @@ const {mock} = require('node:test');
 const {apiFixture} = require('../helpers/candidate-api');
 const {mismatchEvidence, mismatchRequest} = require('./candidate-deep-profile.test');
 const {planTrain} = require('../../scripts/candidate-train/plan');
-const {assertNoCompetingPull} = require('../../scripts/candidate-train/prepare-plan');
+const {
+    assertNoCompetingPull,
+    closeReplacedPull,
+} = require('../../scripts/candidate-train/prepare-plan');
 const {preparedBranch} = require('../../scripts/candidate-train/prepare-policy');
 const {
     applyRefresh,
@@ -769,6 +772,201 @@ test('tree proof failure stops the group before the next PR is updated', async (
         /expected tree/,
     );
     assert.deepEqual(f.writes, ['alpha']);
+});
+
+function staleLockGroup() {
+    const api = apiFixture();
+    const pr = api.addPull('alpha', 7, {targetVersion: '1.0.1', stale: true});
+    const name = '@types/example';
+    const install = (repo, version, head) => {
+        const node = api.graph.find((item) => item.repo === repo);
+        const manifest = {...node.manifest, devDependencies: {[name]: '^1.0.0'}};
+        api.addFiles(repo, head || node.sha, {
+            'package.json': manifest,
+            'package-lock.json': {
+                lockfileVersion: 3,
+                packages: {'': manifest, [`node_modules/${name}`]: {version, dev: true}},
+            },
+        });
+    };
+    install('alpha', '1.0.1', pr.head.sha);
+    install('beta', '1.0.2');
+    install('cli', '1.0.4');
+    const run = (target = '') => select(api, env, {prepareMissing: true, target});
+    return {api, pr, install, run, name};
+}
+
+test('Refresh raises an outdated lock target to the lowest common baseline and excludes the old SHA', async () => {
+    const {pr, run, name} = staleLockGroup();
+    const {group} = await run();
+    assert.deepEqual(group.dependency, {name, version: '1.0.2'});
+    assert.deepEqual(group.replacements, [{repo: 'alpha', number: 7, sha: pr.head.sha}]);
+    assert.deepEqual(group.sources, []);
+    assert.deepEqual(
+        group.baseline.map((x) => x.repo),
+        ['beta'],
+    );
+    assert.deepEqual(
+        group.missing.map((x) => x.repo),
+        ['alpha'],
+    );
+    assert.equal((await run(name + '@1.0.1')).group, null);
+    assert.equal((await run(name + '@1.0.3')).group, null);
+    const exact = await run(name + '@1.0.4');
+    assert.deepEqual(exact.group.dependency, {name, version: '1.0.4'});
+    assert.deepEqual(
+        exact.group.missing.map((x) => x.repo),
+        ['alpha', 'beta'],
+    );
+});
+
+test('retargeting observes holds, major boundaries, competing PRs and precise scope', async () => {
+    const {api, pr, name, run, install} = staleLockGroup();
+    api.hold(pr, {name, version: '1.0.2'});
+    assert.equal((await run()).group, null);
+    pr.labels = [];
+    install('beta', '2.0.0');
+    assert.equal((await run()).group, null);
+    install('beta', '1.0.2');
+    const limited = await select(
+        api,
+        {...env, DEPENDENCY_TRAIN_REPOSITORIES: 'alpha'},
+        {prepareMissing: true, target: name + '@1.0.4'},
+    );
+    assert.equal(limited.group, null);
+    const manual = api.addPull('alpha', 8);
+    manual.user.login = 'maintainer';
+    assert.equal((await run()).group, null);
+});
+
+test('only an independent npm tooling update requiring a higher version can coexist', async () => {
+    const pr = {
+        number: 1258,
+        base: {sha: sha('b')},
+        user: {login: 'dependabot[bot]'},
+        head: {
+            sha: sha('c'),
+            repo: {full_name: namespace + '/alpha'},
+            ref: 'dependabot/npm_and_yarn/multi-123',
+        },
+    };
+    const proposed = {
+        retarget: true,
+        baseSha: sha('b'),
+        dependency: {name: 'postcss', version: '8.5.32'},
+    };
+    const current = {devDependencies: {postcss: '^8.4.27', vite: '^8.1.4'}};
+    const newer = structuredClone(current);
+    const lock = (version, vite, range) => ({
+        packages: {
+            'node_modules/postcss': {version},
+            'node_modules/vite': {version: vite, dependencies: {postcss: range}},
+        },
+    });
+    const base = lock('8.5.30', '8.1.4', '^8.4.43');
+    const head = lock('8.5.35', '8.4.4', '^8.5.35');
+    const read = (_, id, file) =>
+        JSON.stringify(
+            file === 'package.json'
+                ? id === pr.head.sha
+                    ? newer
+                    : current
+                : id === pr.head.sha
+                  ? head
+                  : base,
+        );
+    const request = async (route) =>
+        route.includes('/compare/')
+            ? {merge_base_commit: {sha: sha('b')}}
+            : ['package.json', 'package-lock.json'].map((filename) => ({
+                  filename,
+                  status: 'modified',
+              }));
+    const check = () =>
+        assertNoCompetingPull('alpha', 'postcss', [pr], read, request, undefined, proposed);
+    await check();
+    proposed.retarget = false;
+    await assert.rejects(check(), /already changes/);
+    proposed.retarget = true;
+    newer.devDependencies.postcss = '^8.5.35';
+    await assert.rejects(check(), /already changes/);
+    newer.devDependencies.postcss = current.devDependencies.postcss;
+    head.packages['node_modules/vite'].dependencies.postcss = '^8.4.43';
+    await assert.rejects(check(), /already changes/);
+});
+
+test('only a verified replacement closes the old lock-only PR on its original SHA', async () => {
+    const {api, pr, name, install} = staleLockGroup();
+    const item = {repo: 'alpha', number: 10, sha: sha('c'), commit: sha('e')};
+    const target = {name, version: '1.0.2'};
+    pr.labels = [];
+    install('alpha', target.version, item.commit);
+    const writes = [];
+    const head = pr.head.sha;
+    const request = async (route, options) => {
+        if (route.endsWith('/git/commits/' + item.sha))
+            return {message: 'update\n\nReplaces-Dependabot: #7 ' + head};
+        if (route.endsWith('/git/commits/' + head)) return {parents: [{sha: pr.base.sha}]};
+        if (!options) return api.request(route);
+        writes.push([route, options.method]);
+        return {state: 'closed', merged: false, head: {sha: head}};
+    };
+    pr.head.sha = sha('d');
+    await closeReplacedPull(item, target, request);
+    pr.head.sha = head;
+    pr.labels = [{name: 'dependency-train:hold'}];
+    await closeReplacedPull(item, target, request);
+    pr.labels = [];
+    await closeReplacedPull(item, {name, version: '1.0.3'}, request);
+    assert.deepEqual(writes, []);
+    await closeReplacedPull(item, target, request);
+    assert.deepEqual(writes, [
+        ['/repos/diplodoc-platform/alpha/pulls/7', 'PATCH'],
+        ['/repos/diplodoc-platform/alpha/issues/7/comments', 'POST'],
+    ]);
+});
+
+test('Morning resumes from the bot replacement alone and keeps the higher consumer on its exact SHA', async () => {
+    const {api, name, run} = staleLockGroup();
+    const {group} = await run();
+    const replacement = api.addPull('alpha', 10, {
+        prepared: preparedBranch(group.dependency),
+        targetVersion: '1.0.2',
+    });
+    const receipt = {
+        toolSha: env.GITHUB_SHA,
+        dependency: group.dependency,
+        baseline: group.baseline,
+        sources: [
+            {
+                repo: 'alpha',
+                number: 10,
+                sha: replacement.head.sha,
+                baseSha: replacement.base.sha,
+                risk: 'low',
+                profile: 'standard',
+            },
+        ],
+    };
+    const resume = () =>
+        select(
+            api,
+            {
+                ...env,
+                GITHUB_REPOSITORY: namespace + '/infra',
+                GITHUB_REF: 'refs/heads/master',
+                DEPENDENCY_TRAIN_REFRESH_RECEIPT: JSON.stringify(receipt),
+            },
+            {refresh: false},
+        );
+    const result = await resume();
+    assert.deepEqual(result.cohort.dependency, {name, version: '1.0.2'});
+    assert.deepEqual(
+        result.selected.map(({sha}) => sha),
+        [replacement.head.sha],
+    );
+    api.evidence.fetchCheckRuns = async () => ({check_runs: []});
+    await assert.rejects(resume(), /no longer eligible/);
 });
 
 module.exports = {tests};

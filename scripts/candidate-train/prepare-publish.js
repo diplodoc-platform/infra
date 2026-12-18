@@ -5,8 +5,9 @@ const fs = require('node:fs');
 const {OWNER, REPO, SHA, github, pages, fileAt, read} = require('./common');
 const {planTrain} = require('./plan');
 const {applyRefresh, refreshOptions} = require('./refresh');
-const {BOT, preparedBranch, isPreparedSource} = require('./prepare-policy');
+const {BOT, preparedBranch, isPreparedSource, verifyRegistryChanges} = require('./prepare-policy');
 const {assertPreparedCI, assertPreparedDeepCI} = require('./prepare-ci');
+const {MAX_EXTRA_DEPENDENCIES} = require('./reconcile-lock');
 const {needsDeepProfile} = require('./deep-profile');
 const {assertNoCompetingPull} = require('./prepare-plan');
 const {readPolicy, canonicalInputs, validateProposal} = require('./prepare-lock');
@@ -17,9 +18,17 @@ async function currentMaster(request, {repo, baseSha}) {
     assert.equal(current.commit.sha, baseSha, `${repo}: master advanced; rerun Refresh`);
 }
 
-async function publishLock(item, {dependency, pinSeed}, bot, request, appRequest, botRequest) {
+async function publishLock(
+    item,
+    {dependency, pinSeed, replacements},
+    bot,
+    request,
+    appRequest,
+    botRequest,
+) {
     const prefix = `/repos/${OWNER}/${item.repo}`;
     const branch = preparedBranch(dependency);
+    const previous = replacements?.find(({repo}) => repo === item.repo);
     await currentMaster(request, item);
     const competing = await pages(`${prefix}/pulls?state=open&base=master`, request);
     const readSource = (repo, sha, file) => fileAt(repo, sha, file, request);
@@ -30,17 +39,26 @@ async function publishLock(item, {dependency, pinSeed}, bot, request, appRequest
         readSource,
         request,
         pinSeed,
-        {baseSha: item.baseSha, dependency},
+        {baseSha: item.baseSha, dependency, retarget: Boolean(replacements)},
     );
+    if (previous) {
+        const original = competing.find(({number}) => number === previous.number);
+        assert.equal(original?.head.sha, previous.sha, 'Dependabot source advanced');
+        assert.equal(original.user.login, 'dependabot[bot]');
+    }
     return writePreparedPull(
         item,
         {
             branch,
             title: `chore(deps): align ${dependency.name} at ${dependency.version}`,
+            previous,
             body:
                 'This change completes a coordinated dependency group. Morning checks this exact head and the other group members before any candidate build.' +
                 (pinSeed
                     ? `\n\nDependabot source: ${OWNER}/${pinSeed.repo}#${pinSeed.number}.`
+                    : '') +
+                (previous
+                    ? `\n\nReplaces #${previous.number} after the verified group merges.`
                     : ''),
         },
         bot,
@@ -52,7 +70,7 @@ async function publishLock(item, {dependency, pinSeed}, bot, request, appRequest
 
 async function writePreparedPull(
     item,
-    {branch, title, body},
+    {branch, title, body, previous},
     bot,
     request,
     appRequest,
@@ -60,11 +78,11 @@ async function writePreparedPull(
 ) {
     const prefix = `/repos/${OWNER}/${item.repo}`;
     // Never recreate deliberately closed PRs for this target.
-    const previous = await pages(
+    const existingPulls = await pages(
         `${prefix}/pulls?state=all&head=${OWNER}:${encodeURIComponent(branch)}`,
         request,
     );
-    assert.equal(previous.length, 0, `${item.repo}: a PR already exists for this branch`);
+    assert.equal(existingPulls.length, 0, `${item.repo}: a PR already exists for this branch`);
     const base = await request(`${prefix}/git/commits/${item.baseSha}`);
     const tree = await appRequest(`${prefix}/git/trees`, {
         method: 'POST',
@@ -94,7 +112,9 @@ async function writePreparedPull(
     const commit = await appRequest(`${prefix}/git/commits`, {
         method: 'POST',
         body: {
-            message: title,
+            message: previous
+                ? `${title}\n\nReplaces-Dependabot: #${previous.number} ${previous.sha}`
+                : title,
             tree: tree.sha,
             parents: [item.baseSha],
             author: {name: BOT, email: `${bot.id}+${BOT}@users.noreply.github.com`},
@@ -160,6 +180,7 @@ async function publishPreparation(plan, locks, env, request = github, hooks = {}
     assert.equal(env.DEPENDENCY_TRAIN_MISSING_REPOS, group.missing.map(({repo}) => repo).join(','));
     const registry = readPolicy();
     const assessments = [];
+    const additional = new Set();
     for (const [i, item] of locks.entries()) {
         assert.match(item.repo, REPO);
         assert.match(item.baseSha, SHA);
@@ -167,11 +188,12 @@ async function publishPreparation(plan, locks, env, request = github, hooks = {}
         await currentMaster(reader, item);
         const workflowTree = await checkCI(item.repo, item.baseSha, reader);
         const [manifest, lock] = await canonicalInputs(item, reader);
+        const original = JSON.parse(lock);
         const assessment = validateProposal(
             item,
             group,
             JSON.parse(manifest),
-            JSON.parse(lock),
+            original,
             item.lock,
             registry,
             env.DEPENDENCY_TRAIN_MAX_RISK || 'low',
@@ -180,6 +202,12 @@ async function publishPreparation(plan, locks, env, request = github, hooks = {}
         if (needsDeepProfile({risk: assessment.maxRisk, profile: assessment.verificationProfile})) {
             assertPreparedDeepCI(item.repo, workflowTree);
         }
+        const children = await verifyRegistryChanges(original, item.lock, group.dependency);
+        for (const name of children) additional.add(name);
+        assert.ok(
+            additional.size <= MAX_EXTRA_DEPENDENCIES,
+            'Too many extra dependencies in the group',
+        );
         assessments.push(assessment);
     }
 

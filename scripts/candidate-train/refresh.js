@@ -386,6 +386,10 @@ async function run(env) {
     }
     const {dependency, risk, sources} = plan.group;
     summary(`### Refresh ${dependency.name}@${dependency.version} (${risk})\n`);
+    for (const {repo, number} of plan.group.replacements || [])
+        summary(
+            `- Replace ${repo}#${number} with a fresh lockfile PR. Only the replacement enters the candidate.`,
+        );
     if (plan.group.pinSeed) {
         const {repo, number} = plan.group.pinSeed;
         summary(
