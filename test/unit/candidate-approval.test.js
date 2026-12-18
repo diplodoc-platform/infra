@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const {approveVerified} = require('../../scripts/candidate-train/approve');
+const {approvalNotice, approveVerified} = require('../../scripts/candidate-train/approve');
 const {approvalRepositories} = require('../../scripts/candidate-train/approval-scope');
 const {automaticMergeAllowed} = require('../../scripts/candidate-train/verified-automation');
 const {mergeTrain} = require('../../scripts/candidate-train/merge');
@@ -230,6 +230,7 @@ test('verified opt-in approves mixed sources independently and merges only their
         repositories: ['cli', 'diplodoc', 'alpha', 'beta'],
         sources: ['alpha', 'beta'],
         trainId: f.plan.id,
+        risk: f.plan.selected[0].risk,
         automatic: true,
     });
     await run();
@@ -406,6 +407,26 @@ test('a replaced verdict after the first write stops the remaining automatic mer
         f.writes.map(({repo}) => repo),
         ['alpha'],
     );
+});
+
+test('approval notice binds the actual decision to the exact candidate without credentials', async () => {
+    const {scope, f, env} = automaticFixture();
+    for (const automatic of [true, false]) {
+        env.DEPENDENCY_TRAIN_AUTOMERGE_ENABLED = String(automatic);
+        const wire = approvalNotice(await scope(), {...env, GH_TOKEN: 'not-for-publication'});
+        const prefix =
+            '::notice file=scripts/candidate-train/approve.js,title=Dependency train approval::';
+        assert.ok(wire.startsWith(prefix));
+        assert.deepEqual(JSON.parse(wire.slice(prefix.length)), {
+            schema: 1,
+            candidateNumber: f.candidate.number,
+            candidateSha: f.candidate.sha,
+            checkId: 10,
+            trainId: f.plan.id,
+            risk: f.plan.selected[0].risk,
+            automatic,
+        });
+    }
 });
 
 module.exports = {tests};

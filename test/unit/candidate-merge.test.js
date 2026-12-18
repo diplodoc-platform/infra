@@ -823,6 +823,11 @@ test('manual dispatch and the approval caller share a scoped read-only preview a
             'utf8',
         ),
     );
+    assert.equal(
+        caller['run-name'],
+        'Approve candidates #${{ inputs.candidate_pr }} · check ${{ inputs.verifier_check_id }} · ${{ inputs.candidate_sha }}',
+    );
+    assert.equal(caller.jobs.approve.name, 'Approve verified candidates');
     const automatic = caller.jobs['automatic-merge'];
     assert.equal(automatic.needs, 'approve');
     assert.equal(automatic.if, "needs.approve.outputs.automatic == 'true'");

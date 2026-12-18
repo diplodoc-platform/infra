@@ -151,6 +151,7 @@ async function approveVerified(
             repositories: [...new Set(['cli', 'diplodoc', ...sources])],
             sources,
             automatic,
+            risk: groupRisk(plan.selected),
             trainId: plan.id,
         };
     }
@@ -199,6 +200,20 @@ async function approveVerified(
     return results;
 }
 
+// Read-only evidence for the notification consumer. The merge gate uses job outputs.
+function approvalNotice({trainId, risk, automatic}, env) {
+    const data = {
+        schema: 1,
+        candidateNumber: Number(env.CANDIDATE_PR),
+        candidateSha: env.CANDIDATE_SHA,
+        checkId: Number(env.VERIFIER_CHECK_ID),
+        trainId,
+        risk,
+        automatic,
+    };
+    return `::notice file=scripts/candidate-train/approve.js,title=Dependency train approval::${JSON.stringify(data)}`;
+}
+
 async function main(mode, env) {
     assert.ok(['inventory', 'apply'].includes(mode));
     if (mode === 'apply') assert.ok(env.TRAIN_APPROVER_TOKEN, 'Approver credential is required');
@@ -229,6 +244,7 @@ async function main(mode, env) {
                 .join(''),
         );
     } else {
+        console.log(approvalNotice(result, env));
         appendFileSync(
             env.GITHUB_OUTPUT,
             [
@@ -248,4 +264,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = {approveVerified, reviewTarget};
+module.exports = {approvalNotice, approveVerified, reviewTarget};
