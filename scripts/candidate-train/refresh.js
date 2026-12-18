@@ -380,6 +380,15 @@ async function run(env) {
     }
     if (!plan.group) {
         summary('No eligible group selected. See the plan artifact for exclusions.');
+        const pilots = new Map();
+        for (const {reason} of plan.excluded) {
+            const kind =
+                /^Individual pilot required: (direct major|transitive major|added|removed|ignored|unknown) /.exec(
+                    reason,
+                )?.[1];
+            if (kind) pilots.set(kind, (pilots.get(kind) || 0) + 1);
+        }
+        for (const [kind, count] of pilots) summary(`- Individual pilot: ${kind} — ${count}`);
         for (const {dependency, reason} of plan.preparationBlocked || [])
             summary(`- ${dependency.name}@${dependency.version}: ${reason}`);
         return;

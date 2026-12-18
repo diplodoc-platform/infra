@@ -55,7 +55,7 @@ const {
     validatePreparedLock,
     validatePinSeed,
 } = require('./prepare-policy');
-const {findPreparation, retargetGroup} = require('./prepare-plan');
+const {findPreparation, retargetGroup, recoverConflicts} = require('./prepare-plan');
 const {packageRegistrationsAt} = require('./metapackage');
 const {reconciliationSeed} = require('./reconcile-lock');
 const {readReconciledInput} = require('./reconcile-source');
@@ -86,6 +86,36 @@ function allowlist(value) {
     );
     assert.ok(!repos.includes('all') || repos.length === 1, 'all cannot be combined with names');
     return repos;
+}
+
+// Report the strongest blocker even when npm listed a path move before a major.
+function pilotReason(changes, before, after, oldLock, newLock) {
+    const blockers = new Map();
+    for (const {change, ignored, type} of changes) {
+        const {name, from, to, changeType} = change;
+        const kind = changeType === 'changed' ? classifyVersionChange(from, to) : changeType;
+        if (!ignored && ['patch', 'minor'].includes(kind)) continue;
+        const path = `node_modules/${name}`;
+        const direct =
+            type === 'direct' ||
+            ((declares(before, name) || declares(after, name)) &&
+                oldLock.packages[path]?.version === from &&
+                newLock.packages[path]?.version === to);
+        let reason = kind;
+        if (ignored) reason = 'ignored';
+        else if (kind === 'major') reason = direct ? 'direct major' : 'transitive major';
+        if (!blockers.has(reason))
+            blockers.set(
+                reason,
+                `Individual pilot required: ${reason} ${name} (${from ?? '-'} -> ${to ?? '-'})`,
+            );
+    }
+    return (
+        blockers.get('ignored') ||
+        blockers.get('direct major') ||
+        blockers.get('transitive major') ||
+        blockers.values().next().value
+    );
 }
 
 function assess(
@@ -176,7 +206,7 @@ function assess(
         );
     }
     if (prepared) {
-        const target = changedInput(before, after, oldLock, newLock);
+        const target = changedInput(before, after, oldLock, newLock, false, true);
         const {manifest} = preparation(before, oldLock, target, true);
         const changesManifest = manifest !== before;
         if (changesManifest) assertUnregisteredPin(pr.base.repo.name, target.name, registry);
@@ -188,17 +218,8 @@ function assess(
         assert.equal(pr.head.ref, preparedBranch(target));
         validatePreparedLock(before, oldLock, newLock, target, manifest);
     }
-    assert.ok(
-        !changes.some(
-            (item) =>
-                item.ignored ||
-                item.change.changeType !== 'changed' ||
-                !['patch', 'minor'].includes(
-                    classifyVersionChange(item.change.from, item.change.to),
-                ),
-        ),
-        'Major/new/removed/ignored updates need an individual pilot',
-    );
+    const reason = pilotReason(changes, before, after, oldLock, newLock);
+    if (reason) assert.fail(reason);
     return assessment;
 }
 
@@ -313,6 +334,7 @@ async function planTrain(
     const masters = new Map();
     const openPulls = new Map();
     const pinSeeds = [];
+    const conflicts = [];
     let cliLock;
     const readSource = (repo, sha, filename) => {
         const key = `${repo}:${sha}:${filename}`;
@@ -356,12 +378,19 @@ async function planTrain(
                         current,
                         'Refresh the PR against current master first',
                     );
+                let conflict = false;
                 if (stale) {
                     const source = await request(`/repos/${OWNER}/${repo}/pulls/${pr.number}`);
+                    conflict =
+                        prepareMissing &&
+                        source.mergeable === false &&
+                        source.rebaseable === false &&
+                        source.user?.login === 'dependabot[bot]' &&
+                        source.head.ref.startsWith('dependabot/npm_and_yarn/');
                     assert.ok(
                         source.head.sha === pr.head.sha &&
                             source.base.sha === pr.base.sha &&
-                            source.rebaseable === true &&
+                            (source.rebaseable === true || conflict) &&
                             source.commits === 1 &&
                             (source.head.ref?.startsWith('dependabot/') ||
                                 isPreparedSource(source)),
@@ -372,6 +401,21 @@ async function planTrain(
                     `/repos/${OWNER}/${repo}/pulls/${pr.number}/files`,
                     request,
                 );
+                if (conflict) {
+                    assert.ok(
+                        files.length === 1 &&
+                            files[0].filename === 'package-lock.json' &&
+                            files[0].status === 'modified',
+                        'Conflict recovery requires only the root package-lock.json',
+                    );
+                    const commit = await request(`/repos/${OWNER}/${repo}/commits/${pr.head.sha}`);
+                    assert.equal(commit.sha, pr.head.sha);
+                    assert.equal(commit.author?.login, 'dependabot[bot]');
+                    assert.deepEqual(
+                        commit.parents.map(({sha}) => sha),
+                        [pr.base.sha],
+                    );
+                }
                 const [before, after, oldLock, newLock] = await Promise.all([
                     readSource(repo, pr.base.sha, 'package.json'),
                     readSource(repo, pr.head.sha, 'package.json'),
@@ -410,8 +454,9 @@ async function planTrain(
                             oldLock,
                             newLock,
                             linked && !isPreparedSource(pr),
-                            pr.user.login === 'dependabot[bot]' &&
-                                pr.head.ref?.startsWith('dependabot/') &&
+                            (isPreparedSource(pr) ||
+                                (pr.user.login === 'dependabot[bot]' &&
+                                    pr.head.ref?.startsWith('dependabot/'))) &&
                                 files.length === 1 &&
                                 files[0].filename === 'package-lock.json' &&
                                 files[0].status === 'modified',
@@ -451,6 +496,28 @@ async function planTrain(
                 );
                 const source = `${repo}#${pr.number}`;
                 const input = inputs.get(source);
+                if (conflict) {
+                    // This is a version hint, never a source or evidence of passing CI.
+                    assert.equal(workspacePackage.sha, current);
+                    assert.deepEqual(before, after);
+                    assert.ok(!input.related, 'A conflicting linked update needs a separate pilot');
+                    validatePreparedLock(before, oldLock, newLock, input);
+                    assert.equal(
+                        declares(after, input.name),
+                        declares(workspacePackage.manifest, input.name),
+                    );
+                    conflicts.push({
+                        repo,
+                        number: pr.number,
+                        sha: pr.head.sha,
+                        baseSha: pr.base.sha,
+                        integrity: newLock.packages[`node_modules/${input.name}`].integrity,
+                        risk: assessment.maxRisk,
+                        createdAt: new Date(pr.created_at).toISOString(),
+                        transitive: !declares(after, input.name),
+                    });
+                    continue;
+                }
                 if (
                     refresh &&
                     prepareMissing &&
@@ -716,6 +783,23 @@ async function planTrain(
                                         baseSha: seed.baseSha,
                                     },
                                 });
+                        }
+                    }
+                    if (conflicts.length) {
+                        const ranked = rankGroups([...sources.values(), ...conflicts]);
+                        for (const item of ranked.excluded.filter(({hold}) => hold)) {
+                            if (!blockedGroups.some(({reason}) => reason === item.reason))
+                                blockedGroups.push(item);
+                        }
+                        for (const item of [...ranked.groups, ...ranked.incomplete]) {
+                            if (
+                                !matchesRisk(item) ||
+                                !matchesTarget(item) ||
+                                item.dependency.related
+                            )
+                                continue;
+                            const proposal = recoverConflicts(item, conflicts);
+                            if (proposal) candidates.push(proposal);
                         }
                     }
                     const waiting = candidates.filter(({dependency}) =>

@@ -13,6 +13,7 @@ const {parseManualTestpackRuns, verifyManualTestpack} = require('./manual-testpa
 const {MAX_EXTRA_DEPENDENCIES, reconciliationSeed} = require('./reconcile-lock');
 const {readReconciledInput} = require('./reconcile-source');
 const {transitiveInput} = require('./transitive');
+const {assertTransitiveSource} = require('./prepare-policy');
 
 /** Select the entire explicit group or fail; this path is unavailable to schedules. */
 async function planCohort(
@@ -142,8 +143,9 @@ async function planCohort(
             `${repo}#${number}: required exact-head CI is not green`,
         );
         if (transitive) {
-            assert.ok(automatic && !linkedDependency && pr.user.login === 'dependabot[bot]');
+            assert.ok(automatic && !linkedDependency);
             const target = transitiveInput(before, after, oldLock, newLock);
+            await assertTransitiveSource(pr, target, request);
             assert.equal(target.name, dependency);
             versions.add(target.version);
         } else if (linkedDependency) verifyTargets(repo, after, newLock);
