@@ -29,12 +29,13 @@ missed run or describing an activation as live. An unset or inaccessible
 organization variable falls back to the workflow default. An explicit infra
 repository override of `false` takes precedence over the organization value.
 
-| Mechanism                   | Current behavior                            | Deliberately disabled                              |
-| --------------------------- | ------------------------------------------- | -------------------------------------------------- |
-| Dependency auto-merge audit | Manual dispatch, audit-only                 | Schedule, live merge, issue publication by default |
-| Dependency health audit     | Manual dispatch, `dry_run: true` by default | Weekday schedule, issue creation, owner assignment |
-| CI gate synchronization     | Manual dispatch, `dry_run: true` by default | Weekly schedule, ruleset create/update             |
-| Infrastructure distribution | Release/manual PR creation and auto-merge   | Auto-approval and auto-merge for Testpack          |
+| Mechanism                                                                                | Current behavior                            | Deliberately disabled                              |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------- | -------------------------------------------------- |
+| [Verified train merge](dependency-candidate-train.md#automatic-merge-after-verification) | Manual or opt-in after approval             | Automatic merge off by default                     |
+| Dependency auto-merge audit                                                              | Manual dispatch, audit-only                 | Schedule, live merge, issue publication by default |
+| Dependency health audit                                                                  | Manual dispatch, `dry_run: true` by default | Weekday schedule, issue creation, owner assignment |
+| CI gate synchronization                                                                  | Manual dispatch, `dry_run: true` by default | Weekly schedule, ruleset create/update             |
+| Infrastructure distribution                                                              | Release/manual PR creation and auto-merge   | Auto-approval and auto-merge for Testpack          |
 
 The stable GitHub release event still starts infrastructure distribution for
 all configured repositories. Do not publish the stable release until the

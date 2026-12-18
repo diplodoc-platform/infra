@@ -29,7 +29,12 @@ jobs:
       vars.DEPENDENCY_TRAIN_BOT_APPROVAL_REPOSITORIES != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      automatic: ${{ steps.scope.outputs.automatic }}
+      train-id: ${{ steps.scope.outputs.train-id }}
     env:
+      DEPENDENCY_TRAIN_AUTOMERGE_ENABLED: ${{ vars.DEPENDENCY_TRAIN_AUTOMERGE_ENABLED }}
+      DEPENDENCY_TRAIN_AUTOMERGE_MAX_RISK: ${{ vars.DEPENDENCY_TRAIN_AUTOMERGE_MAX_RISK || 'low' }}
       CANDIDATE_PR: ${{ inputs.candidate_pr }}
       CANDIDATE_SHA: ${{ inputs.candidate_sha }}
       VERIFIER_CHECK_ID: ${{ inputs.verifier_check_id }}
@@ -68,12 +73,39 @@ jobs:
           private-key: ${{ secrets.INFRA_APP_PRIVATE_KEY }}
           owner: diplodoc-platform
           repositories: ${{ steps.scope.outputs.repositories }}
+          permission-actions: read
           permission-contents: read
           permission-checks: read
           permission-pull-requests: read
           permission-administration: read
-      - name: Approve exact verified Dependabot heads
+      - name: Create an independent reviewer for bot-authored sources
+        if: steps.scope.outputs.automatic == 'true'
+        id: reviewer
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.INFRA_APP_ID }}
+          private-key: ${{ secrets.INFRA_APP_PRIVATE_KEY }}
+          owner: diplodoc-platform
+          repositories: ${{ steps.scope.outputs.sources }}
+          permission-pull-requests: write
+      - name: Approve exact verified source heads
         env:
           GH_TOKEN: ${{ steps.reader.outputs.token }}
+          TRAIN_APP_REVIEW_SLUG: ${{ steps.reviewer.outputs.app-slug }}
+          TRAIN_APP_REVIEW_TOKEN: ${{ steps.reviewer.outputs.token }}
           TRAIN_APPROVER_TOKEN: ${{ secrets.INFRA_APPROVER_PAT }}
         run: node scripts/candidate-train/approve.js apply
+
+  automatic-merge:
+    needs: approve
+    if: needs.approve.outputs.automatic == 'true'
+    uses: ./.github/workflows/merge-verified-train.yml
+    with:
+      candidate_pr: ${{ inputs.candidate_pr }}
+      candidate_sha: ${{ inputs.candidate_sha }}
+      verifier_check_id: ${{ inputs.verifier_check_id }}
+      confirm_train_id: ${{ needs.approve.outputs.train-id }}
+      dry_run: false
+    secrets:
+      INFRA_APP_ID: ${{ secrets.INFRA_APP_ID }}
+      INFRA_APP_PRIVATE_KEY: ${{ secrets.INFRA_APP_PRIVATE_KEY }}

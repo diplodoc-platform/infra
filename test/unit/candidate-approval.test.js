@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
 const {approveVerified} = require('../../scripts/candidate-train/approve');
 const {approvalRepositories} = require('../../scripts/candidate-train/approval-scope');
+const {automaticMergeAllowed} = require('../../scripts/candidate-train/verified-automation');
+const {mergeTrain} = require('../../scripts/candidate-train/merge');
 const {fixture} = require('./candidate-merge.test');
 
 const tests = [];
@@ -33,7 +35,7 @@ function approvalFixture(repositories = 'alpha,beta') {
         if (route.includes('/reviews?')) return reviews.get(repo);
         return f.request(route, options);
     };
-    const bot = async (route, options) => {
+    const writer = (user) => async (route, options) => {
         if (route === '/user') return {login: 'diplodoc-bot'};
 
         const repo = route.split('/')[3];
@@ -42,7 +44,7 @@ function approvalFixture(repositories = 'alpha,beta') {
         assert.equal(body.event, 'APPROVE');
         assert.equal(body.commit_id, f.pulls.get(repo).head.sha);
         const review = {
-            user: {login: 'diplodoc-bot'},
+            user,
             state: 'APPROVED',
             commit_id: body.commit_id,
         };
@@ -51,7 +53,22 @@ function approvalFixture(repositories = 'alpha,beta') {
         return review;
     };
 
-    return {f, env, writes, run: () => approveVerified(env, request, bot, f.evidence)};
+    const bot = writer({login: 'diplodoc-bot'});
+    const app = writer({login: 'diplodoc-app[bot]', id: 238451397});
+    return {
+        f,
+        env,
+        writes,
+        reviews,
+        scope: () => approveVerified(env, request, undefined, f.evidence),
+        run: () => approveVerified(env, request, bot, f.evidence, app),
+        merge: (live = true) =>
+            mergeTrain(
+                {...env, DEPENDENCY_TRAIN_MERGE_APPROVED: String(live)},
+                request,
+                f.evidence,
+            ),
+    };
 }
 
 test('approved train reviews exact Dependabot heads only once', async () => {
@@ -185,5 +202,210 @@ for (const [name, mutate, error, repositories] of [
         assert.deepEqual(context.writes, []);
     });
 }
+
+function automaticFixture() {
+    const context = approvalFixture('all');
+    const {env, f} = context;
+    Object.assign(env, {
+        GITHUB_WORKFLOW_REF:
+            'diplodoc-platform/infra/.github/workflows/approve-verified-dependabot.yml@refs/heads/master',
+        REQUEST_ACTION: 'merge',
+        AUTOMATIC_CANDIDATE_SHA: env.CANDIDATE_SHA,
+        AUTOMATIC_CHECK_ID: env.VERIFIER_CHECK_ID,
+        DEPENDENCY_TRAIN_AUTOMERGE_ENABLED: 'true',
+    });
+    for (const name of ['Quality', 'Dependency Review']) {
+        f.checks.push({...f.checks[0], name, app: {id: 15368}});
+    }
+    const prepared = f.pulls.get('beta');
+    prepared.user.login = 'diplodoc-bot';
+    prepared.base.repo.name = 'beta';
+    prepared.head.ref = `codex/dependency-group-${'a'.repeat(24)}`;
+    return context;
+}
+
+test('verified opt-in approves mixed sources independently and merges only their exact heads', async () => {
+    const {scope, run, merge, f, reviews, writes} = automaticFixture();
+    assert.deepEqual(await scope(), {
+        repositories: ['cli', 'diplodoc', 'alpha', 'beta'],
+        sources: ['alpha', 'beta'],
+        trainId: f.plan.id,
+        automatic: true,
+    });
+    await run();
+    await run();
+    assert.equal(writes.length, 2);
+    assert.equal(reviews.get('alpha')[0].user.login, 'diplodoc-bot');
+    assert.equal(reviews.get('beta')[0].user.login, 'diplodoc-app[bot]');
+    assert.equal((await merge(false)).operator.automatic, true);
+    assert.deepEqual(f.writes, []);
+    assert.equal((await merge()).complete, true);
+    assert.deepEqual(
+        f.writes.map(({repo, body}) => [repo, body.sha]),
+        f.plan.selected.map(({repo, sha}) => [repo, sha]),
+    );
+    assert.equal(f.pulls.get('cli').state, 'open');
+});
+
+test('merge remains manual by default and respects the lower of both ceilings', async () => {
+    const {scope} = approvalFixture();
+    assert.equal((await scope()).automatic, false);
+    const {env} = automaticFixture();
+    const {plan} = fixture('high');
+    env.DEPENDENCY_TRAIN_MAX_RISK = 'critical';
+    assert.equal(automaticMergeAllowed(env, plan), false);
+    env.DEPENDENCY_TRAIN_AUTOMERGE_MAX_RISK = 'medium';
+    assert.equal(automaticMergeAllowed(env, plan), false);
+    env.DEPENDENCY_TRAIN_AUTOMERGE_MAX_RISK = 'high';
+    assert.equal(automaticMergeAllowed(env, plan), true);
+    env.DEPENDENCY_TRAIN_MAX_RISK = 'low';
+    assert.equal(automaticMergeAllowed(env, plan), false);
+    env.DEPENDENCY_TRAIN_AUTOMERGE_MAX_RISK = 'unknown';
+    assert.throws(() => automaticMergeAllowed(env, plan), /Unknown candidate risk/);
+});
+
+for (const [name, change] of [
+    [
+        'disabled',
+        ({env}) => {
+            delete env.DEPENDENCY_TRAIN_AUTOMERGE_ENABLED;
+        },
+    ],
+    [
+        'other caller',
+        ({env}) => {
+            env.GITHUB_WORKFLOW_REF = 'manual';
+        },
+    ],
+    [
+        'other actor',
+        ({env}) => {
+            env.GITHUB_ACTOR = 'maintainer';
+        },
+    ],
+    [
+        'different candidate',
+        ({env}) => {
+            env.AUTOMATIC_CANDIDATE_SHA = '0'.repeat(40);
+        },
+    ],
+    [
+        'changed train',
+        ({env}) => {
+            env.CONFIRM_TRAIN_ID = '0'.repeat(16);
+        },
+    ],
+    [
+        'revoked scope',
+        ({env}) => {
+            env.DEPENDENCY_TRAIN_BOT_APPROVAL_REPOSITORIES = 'beta';
+        },
+    ],
+    [
+        'superseded Internal Check',
+        ({f}) => {
+            f.checks.push({...f.checks[0], id: 11});
+        },
+    ],
+    [
+        'failed Internal Check',
+        ({f}) => {
+            f.checks[0].conclusion = 'failure';
+        },
+    ],
+    [
+        'operator receipt',
+        ({env}) => {
+            env.REQUEST_CHECK_ID = '9';
+        },
+    ],
+    [
+        'closed CLI PR',
+        ({f}) => {
+            f.pulls.get('cli').state = 'closed';
+        },
+    ],
+    [
+        'red CI',
+        ({f}) => {
+            f.badCi = 'beta';
+        },
+    ],
+    [
+        'failed CLI Dependency Review',
+        ({f}) => {
+            f.checks.find(({name}) => name === 'Dependency Review').conclusion = 'failure';
+        },
+    ],
+    [
+        'missing CLI required checks',
+        ({f}) => {
+            f.checks.find(({name}) => name === 'Quality').head_sha = '0'.repeat(40);
+        },
+    ],
+    [
+        'stale review',
+        ({reviews}) => {
+            reviews.get('alpha')[0].commit_id = '0'.repeat(40);
+        },
+    ],
+    [
+        'dismissed review',
+        ({reviews}) => {
+            reviews.get('beta')[0].state = 'DISMISSED';
+        },
+    ],
+    [
+        'wrong App identity',
+        ({reviews}) => {
+            reviews.get('beta')[0].user.id = 1;
+        },
+    ],
+    [
+        'missing required review',
+        ({f}) => {
+            f.review = 'REVIEW_REQUIRED';
+        },
+    ],
+    [
+        'hold',
+        ({f}) => {
+            f.pulls.get('beta').labels = [{name: 'dependency-train:hold'}];
+            f.sourceHolds.set('beta', f.plan.cohort.dependency);
+        },
+    ],
+]) {
+    test(`automatic merge fails before any write after ${name}`, async () => {
+        const context = automaticFixture();
+        await context.run();
+        change(context);
+        await assert.rejects(context.merge());
+        assert.deepEqual(context.f.writes, []);
+    });
+}
+
+test('a hold before automatic approval prevents any review', async () => {
+    const {f, run, writes} = automaticFixture();
+    f.pulls.get('beta').labels = [{name: 'dependency-train:hold'}];
+    f.sourceHolds.set('beta', f.plan.cohort.dependency);
+    await assert.rejects(run(), /paused/);
+    assert.deepEqual(writes, []);
+});
+
+test('a replaced verdict after the first write stops the remaining automatic merges', async () => {
+    const {run, merge, f} = automaticFixture();
+    await run();
+    const request = f.request;
+    f.request = async (route, options) => {
+        const response = await request(route, options);
+        if (options?.method === 'PUT') f.checks.push({...f.checks[0], id: 11});
+        return response;
+    };
+    await assert.rejects(merge(), /superseded/);
+    assert.deepEqual(
+        f.writes.map(({repo}) => repo),
+        ['alpha'],
+    );
+});
 
 module.exports = {tests};

@@ -260,6 +260,7 @@ module.exports = {
     MAX_EXTRA_DEPENDENCIES,
     BASELINE_PATCHES,
     APP_RECONCILE_AUTHOR,
+    APP_RECONCILE_AUTHOR_ID,
     reconciliationSeed,
     reconciliationBranch,
     reconcileLock,

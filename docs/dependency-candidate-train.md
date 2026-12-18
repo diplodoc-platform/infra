@@ -2,7 +2,7 @@
 
 GitHub prepares one immutable temporary CLI PR per selected coordinated group or legacy wave of Dependabot updates.
 It does not access private CI/review APIs, hold internal OAuth credentials, send
-notifications, read private document checks or publish npm packages. The separate manual merge
+notifications, read private document checks or publish npm packages. The separate verified merge
 workflow consumes a public exact-train verdict from the trusted verifier App.
 
 ## Supported repositories and waves
@@ -199,9 +199,8 @@ they never claim successful Internal verification.
 
 With the Viewer candidate route enabled, Internal Check starts automatically after
 preparation. Use the frozen handoff values if an operator needs to observe it manually.
-Nothing merges the candidate or source PR. Close the temporary CLI PR without
-merge after inspecting the result; a still-needed timed-out candidate may remain
-open for an explicitly resumed observation. A new train has a new immutable plan.
+Morning never merges PRs itself. Keep the candidate open for verification and
+source merge. A timed-out candidate may remain open for resumed observation. A new train has a new immutable plan.
 
 Each wave is an **independent candidate**, not cumulative validation of earlier
 waves. `wave: 2` tests only that wave. After verification, separately merge
@@ -226,10 +225,41 @@ candidate and group, current baselines and required CI before reviewing exact
 source heads through the existing `diplodoc-bot` credential. Every source
 repository in the group must be covered by the configured scope. Native
 Dependabot sources can use this review path in those repositories.
-Reconciliation PRs are eligible in the reviewed Algolia and Translation
-repositories, where the App opens the PR and the bot can review it independently. The workflow respects
-requested changes and avoids duplicate approvals. Merge candidates remains a
-separate, human-authorized operation.
+The bot can also review verified reconciliation PRs from `diplodoc-app[bot]`.
+The workflow respects change requests and avoids duplicate approvals.
+
+## Automatic merge after verification
+
+Configure these Actions variables on infra or at organization level with access to infra.
+
+| Variable                              | Default | Effect                                                                    |
+| ------------------------------------- | ------- | ------------------------------------------------------------------------- |
+| `DEPENDENCY_TRAIN_AUTOMERGE_ENABLED`  | `false` | Only `true` enables automatic source merges after approval.               |
+| `DEPENDENCY_TRAIN_AUTOMERGE_MAX_RISK` | `low`   | Highest eligible group risk. Accepts `low`, `medium`, `high`, `critical`. |
+
+Keep `DEPENDENCY_TRAIN_BOT_APPROVAL_REPOSITORIES` configured for the whole group.
+The lower of the automatic ceiling and `DEPENDENCY_TRAIN_MAX_RISK` applies.
+For example, set the general ceiling to `high` and the automatic ceiling to
+`low` to leave medium and high groups for a manual decision. The independent
+`DEPENDENCY_AUTOMERGE_AUDIT_ENABLED` switch has no effect on verified groups.
+
+1. After a successful Internal Check, Viewer dispatches **Approve Verified Dependabot Sources** on infra master.
+   For eligible groups only, the existing App reviews prepared `diplodoc-bot` PRs
+   with a pull-request writer token scoped to the source repositories. Keeping
+   the author preserves existing immutable-lock and deep verification triggers.
+2. After approval, the same run calls **Merge Verified Dependency Train**.
+   Preview and live merge require the original CLI SHA, train ID and latest
+   successful verifier check ID. They check required CLI statuses and Dependency
+   Review, then verify every source's exact automated review, holds, CI, baselines
+   and GitHub merge gate. A missing review, pending check or changed input stops
+   the operation. Document failures always require a separate human decision.
+3. The shared merge workflow updates source repositories in graph order, waits
+   for Update Submodules, then closes the temporary CLI PR without merging it.
+   Inspect the approval run and its merge progress artifact for partial failures.
+   Resolve blockers and use the manual preview to confirm remaining work.
+
+Set the enable switch to `false` to disable new automatic runs. Check active runs
+separately. Changing a variable alone does not dispatch a workflow.
 
 ## Manual coordinated groups
 
@@ -337,7 +367,7 @@ reason the operation stopped, keeping its link to the exact workflow run.
 
 After a coordinated candidate gets the trusted exact-train verdict, its check offers
 **Preview candidates** and **Merge candidates**. These buttons act on the frozen source
-PRs, never on the temporary CLI PR. A green check alone does not request any merge.
+PRs, never on the temporary CLI PR. These controls remain available for groups outside automatic merge.
 
 Alternatively, create a new PR comment containing only:
 
@@ -373,8 +403,8 @@ No private credentials are added to GitHub.
 
 ## Separate manual merge after verification
 
-`merge-verified-train.yml` has **workflow_dispatch only**, no schedule and no automatic
-trigger. It accepts `candidate_pr`, `dry_run` (default `true`) and `confirm_train_id`.
+The manual entry point of `merge-verified-train.yml` uses **workflow_dispatch**.
+It accepts `candidate_pr`, `dry_run` (default `true`) and `confirm_train_id`.
 Start with a preview; then explicitly request a live merge with `dry_run: false` and
 the exact train ID shown in the preview. It never enables GitHub auto-merge.
 
@@ -411,7 +441,7 @@ Candidate package execution remains secretless, and these jobs execute only trus
 infra tooling, not code from candidate archives.
 
 Before any write, and again before each source merge, it verifies the full group:
-unchanged source heads/bases, current exact-head CI, required human reviews
+unchanged source heads/bases, current exact-head CI, required reviews
 and GitHub's clean merge gate. The repository's up-to-date branch setting is optional.
 CLI and already-updated consumers must retain their frozen master SHAs. If the
 metapackage master advances, the train compares the registered `packages/` and
@@ -564,8 +594,8 @@ canonical lockfiles and repeats that comparison. Morning waits again for green
 CI on any new source head, then resumes the ordinary build and exact installed
 version checks. Both waits use the existing bounded exact-head CI gate. A
 failed check, changed source or baseline, or timeout stops preparation. The
-separate Refresh schedule is optional and source merges still require an
-explicit operator action.
+separate Refresh schedule is optional. Source merges require an operator
+unless the group qualifies for automatic merge.
 
 ### Reconcile additional CLI-pinned versions
 
@@ -718,8 +748,8 @@ From trusted infra master with preparation enabled, Morning can open one lock-on
 PR per affected repository as `diplodoc-bot` after validating its reviewed workflows.
 It waits for exact-head CI and includes the PRs in the same CLI candidate.
 The publisher reconstructs the companion lockfiles from the frozen baseline.
-The approval workflow skips self-reviews and checks the rest of the group.
-Any required review on a `diplodoc-bot` PR comes from a different reviewer.
+Prepared PRs require an independent review from the App for automatic merge.
+Outside that path, arrange any required review of a bot-authored PR separately.
 Preview, approval and Merge candidates use the same complete list. If the repository
 already has a selected source, reconciliation must put the combined change in that
 one source PR. An unresolved conflict blocks the group before a merge.

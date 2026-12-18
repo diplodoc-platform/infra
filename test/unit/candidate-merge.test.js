@@ -765,14 +765,41 @@ test('a base race between the final read and merge records partial progress and 
     assert.equal(f.pulls.get('cli').state, 'open');
 });
 
-test('merge workflow is manual-only with read-only scoped preview and separate write authorization', () => {
+test('manual dispatch and the approval caller share a scoped read-only preview and separate write authorization', () => {
     const workflow = yaml.load(
         fs.readFileSync(
             path.join(__dirname, '../../.github/workflows/merge-verified-train.yml'),
             'utf8',
         ),
     );
-    assert.deepEqual(Object.keys(workflow.on), ['workflow_dispatch']);
+    assert.deepEqual(Object.keys(workflow.on).sort(), ['workflow_call', 'workflow_dispatch']);
+    assert.equal(workflow.on.workflow_dispatch.inputs.verifier_check_id, undefined);
+    assert.equal(workflow.on.workflow_call.inputs.verifier_check_id.required, true);
+    assert.equal(workflow.on.workflow_call.inputs.candidate_sha.required, true);
+    assert.equal(workflow.on.workflow_call.inputs.dry_run.default, true);
+    assert.match(workflow.jobs.preview.if, /approve-verified-dependabot.yml@refs\/heads\/master/);
+    const caller = yaml.load(
+        fs.readFileSync(
+            path.join(__dirname, '../../.github/workflows/approve-verified-dependabot.yml'),
+            'utf8',
+        ),
+    );
+    const automatic = caller.jobs['automatic-merge'];
+    assert.equal(automatic.needs, 'approve');
+    assert.equal(automatic.if, "needs.approve.outputs.automatic == 'true'");
+    assert.equal(automatic.uses, './.github/workflows/merge-verified-train.yml');
+    assert.equal(automatic.with.dry_run, false);
+    assert.equal(automatic.with.confirm_train_id, '${{ needs.approve.outputs.train-id }}');
+    assert.equal(automatic.with.verifier_check_id, '${{ inputs.verifier_check_id }}');
+    assert.equal(automatic.with.candidate_sha, '${{ inputs.candidate_sha }}');
+    assert.deepEqual(Object.keys(automatic.secrets).sort(), [
+        'INFRA_APP_ID',
+        'INFRA_APP_PRIVATE_KEY',
+    ]);
+    const reviewer = caller.jobs.approve.steps.find((step) => step.id === 'reviewer');
+    assert.equal(reviewer.if, "steps.scope.outputs.automatic == 'true'");
+    assert.equal(reviewer.with.repositories, '${{ steps.scope.outputs.sources }}');
+    assert.equal(reviewer.with['permission-pull-requests'], 'write');
     assert.equal(workflow.on.workflow_dispatch.inputs.dry_run.default, true);
     assert.deepEqual(workflow.permissions, {contents: 'read'});
     for (const step of workflow.jobs.preview.steps.filter((step) =>
