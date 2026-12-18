@@ -2,6 +2,28 @@ name: Merge Verified Dependency Train
 run-name: "${{ inputs.dry_run && 'Preview' || 'Merge' }} candidates #${{ inputs.candidate_pr }} · request ${{ inputs.request_check_id || 'manual' }}"
 
 on:
+  workflow_call:
+    inputs:
+      candidate_pr:
+        type: number
+        required: true
+      candidate_sha:
+        type: string
+        required: true
+      verifier_check_id:
+        type: string
+        required: true
+      confirm_train_id:
+        type: string
+        required: true
+      dry_run:
+        type: boolean
+        default: true
+    secrets:
+      INFRA_APP_ID:
+        required: true
+      INFRA_APP_PRIVATE_KEY:
+        required: true
   workflow_dispatch:
     inputs:
       candidate_pr:
@@ -28,12 +50,22 @@ concurrency:
   group: dependency-candidate-train
   cancel-in-progress: false
 
+env:
+  AUTOMATIC_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+  AUTOMATIC_CHECK_ID: ${{ inputs.verifier_check_id }}
+  DEPENDENCY_TRAIN_BOT_APPROVAL_REPOSITORIES: ${{ vars.DEPENDENCY_TRAIN_BOT_APPROVAL_REPOSITORIES }}
+  DEPENDENCY_TRAIN_AUTOMERGE_ENABLED: ${{ vars.DEPENDENCY_TRAIN_AUTOMERGE_ENABLED }}
+  DEPENDENCY_TRAIN_AUTOMERGE_MAX_RISK: ${{ vars.DEPENDENCY_TRAIN_AUTOMERGE_MAX_RISK || 'low' }}
+
 jobs:
   preview:
     if: >-
       github.event_name == 'workflow_dispatch' &&
       ((!endsWith(github.actor, '[bot]') && github.actor != 'diplodoc-bot' && github.actor != 'yc-ui-bot') ||
-      (github.actor == 'diplodoc-app[bot]' && inputs.request_check_id != ''))
+      (github.actor == 'diplodoc-app[bot]' && inputs.request_check_id != '') ||
+      (github.actor == 'diplodoc-app[bot]' && inputs.verifier_check_id != '' &&
+      github.workflow_ref == 'diplodoc-platform/infra/.github/workflows/approve-verified-dependabot.yml@refs/heads/master' &&
+      vars.DEPENDENCY_TRAIN_AUTOMERGE_ENABLED == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -86,6 +118,8 @@ jobs:
           CANDIDATE_PR: ${{ inputs.candidate_pr }}
           REQUEST_CHECK_ID: ${{ inputs.request_check_id }}
           REQUEST_ACTION: ${{ inputs.dry_run && 'preview' || 'merge' }}
+          CONFIRM_TRAIN_ID: ${{ inputs.confirm_train_id }}
+          DEPENDENCY_TRAIN_MAX_RISK: ${{ vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}
           DEPENDENCY_TRAIN_MERGE_APPROVED: 'false'
         run: node scripts/candidate-train/merge.js
       - uses: actions/upload-artifact@v4

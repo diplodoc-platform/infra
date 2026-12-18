@@ -9,6 +9,7 @@ const {fetchCheckRuns, fetchRequiredChecks, deriveChecksGreen} = require('../aut
 const {groupRisk, riskWeight} = require('./risk');
 const {requireDeepProfile} = require('./deep-profile');
 const {verifyManualTestpack} = require('./manual-testpack');
+const {hasExactApproval, reviewerFor} = require('./verified-automation');
 const {verifiedVerdict} = require('./verdict');
 const {
     acceptsDocumentFailure,
@@ -26,6 +27,9 @@ async function readVerifiedCandidate(number, request, token, readChecks = fetchC
     assert.ok(Number.isSafeInteger(number) && number > 0);
     const pr = await request(`/repos/${OWNER}/cli/pulls/${number}`);
     assert.equal(pr.user?.login, 'diplodoc-bot');
+    if (options?.automaticChecks) {
+        assert.equal(pr.state, 'open', 'The CLI candidate is closed');
+    }
     assert.equal(pr.merged, false, 'Never merge a temporary CLI candidate');
     assert.equal(pr.head.repo?.full_name, `${OWNER}/cli`);
     assert.equal(pr.base.repo?.full_name, `${OWNER}/cli`);
@@ -38,6 +42,20 @@ async function readVerifiedCandidate(number, request, token, readChecks = fetchC
         readChecks(token, OWNER, 'cli', candidate.sha),
     ]);
     const verified = verifiedVerdict(checks.check_runs, candidate, planBytes, proofBytes, options);
+    if (options?.automaticChecks) {
+        const required = await options.automaticChecks(token, OWNER, 'cli', 'master');
+        assert.ok(required.length, 'Missing CLI required checks');
+        // CLI always runs Dependency Review, even where it is not a required status.
+        assert.ok(
+            deriveChecksGreen(
+                checks,
+                [...required, {context: 'Dependency Review', appId: 15368}],
+                candidate.sha,
+                {allowUnboundPublisher: true},
+            ),
+            'CLI required checks or Dependency Review are not green on the verified SHA',
+        );
+    }
     assert.ok(
         verified.plan.schema === 2 && verified.plan.cohort?.dependency,
         'The merge entrypoint requires a complete coordinated dependency group',
@@ -103,7 +121,7 @@ async function verifyOpenSource(item, pr, request, token, evidence, metapackageS
 
 async function sourceReady(item, request, token, evidence, operator, plan) {
     assert.ok(!['cli', 'vsc', 'infra'].includes(item.repo), 'Unsupported merge target');
-    if (operator) await requireOperatorWrite(item.repo, operator, request);
+    if (operator && !operator.automatic) await requireOperatorWrite(item.repo, operator, request);
     const prefix = `/repos/${OWNER}/${item.repo}`;
     const pr = await request(`${prefix}/pulls/${item.number}`);
     assert.equal(pr.head.repo?.full_name, `${OWNER}/${item.repo}`);
@@ -136,6 +154,17 @@ async function sourceReady(item, request, token, evidence, operator, plan) {
         };
     }
     await verifyOpenSource(item, pr, request, token, evidence, plan.metapackageSha);
+    if (operator?.automatic) {
+        assert.ok(
+            await hasExactApproval(
+                `${prefix}/pulls/${item.number}`,
+                request,
+                reviewerFor(pr),
+                item.sha,
+            ),
+            `${item.repo}: missing automated approval on the verified SHA`,
+        );
+    }
     const review = await request('/graphql', {
         method: 'POST',
         body: {
@@ -175,7 +204,6 @@ async function sourceReady(item, request, token, evidence, operator, plan) {
     return {...source, trees};
 }
 
-/** A user dispatch is the only merge entrypoint. A rerun rechecks actual merged PRs, never trusts a journal. */
 function shortReason(error) {
     return String(error?.message || 'Verification failed')
         .split(/\r?\n/, 1)[0]
@@ -218,14 +246,13 @@ async function mergeTrain(
     evidence = {fetchCheckRuns, fetchRequiredChecks},
     save = () => {},
 ) {
-    assert.equal(
-        env.GITHUB_EVENT_NAME,
-        'workflow_dispatch',
-        'Merging requires an explicit user dispatch',
-    );
+    assert.equal(env.GITHUB_EVENT_NAME, 'workflow_dispatch', 'Merging requires a dispatch');
     const live = env.DEPENDENCY_TRAIN_MERGE_APPROVED === 'true';
     const evidenceToken = env.GH_READ_TOKEN || env.GH_TOKEN;
-    const verificationOptions = {allowDocumentFailure: acceptsDocumentFailure(env)};
+    const verificationOptions = {
+        allowDocumentFailure: acceptsDocumentFailure(env),
+        automaticChecks: env.AUTOMATIC_CHECK_ID ? evidence.fetchRequiredChecks : undefined,
+    };
     const verified = await readVerifiedCandidate(
         Number(env.CANDIDATE_PR),
         request,
@@ -386,7 +413,9 @@ async function inventory(env = process.env) {
         (route, options) => github(route, {token: env.GH_TOKEN, ...options}),
         env.GH_TOKEN,
         fetchCheckRuns,
-        {allowDocumentFailure: acceptsDocumentFailure(env)},
+        {
+            allowDocumentFailure: acceptsDocumentFailure(env),
+        },
     );
     const repositories = [
         ...new Set([...verified.plan.selected.map((source) => source.repo), 'cli']),
@@ -421,7 +450,7 @@ if (require.main === module && process.argv[2] === 'inventory') {
             if (process.env.GITHUB_STEP_SUMMARY)
                 fs.appendFileSync(
                     process.env.GITHUB_STEP_SUMMARY,
-                    `Verified train ${report.trainId}: ${report.sources.filter((item) => item.merged).length}/${report.sources.length} merged. ${report.dryRun ? 'Preview only.' : 'Operator-requested merge.'}\n`,
+                    `Verified train ${report.trainId}: ${report.sources.filter((item) => item.merged).length}/${report.sources.length} merged. ${report.dryRun ? 'Preview only.' : report.operator.automatic ? 'Automatic merge.' : 'Operator-requested merge.'}\n`,
                 );
         })
         .catch((error) => {

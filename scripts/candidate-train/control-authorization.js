@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const {OWNER} = require('./common');
+const {authorizeAutomaticMerge} = require('./verified-automation');
 const {VERIFIER_APP_ID} = require('./verdict');
 
 const CONTROL_APP_ACTOR = 'diplodoc-app[bot]';
@@ -12,6 +13,7 @@ const LOGIN = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i;
 
 function acceptsDocumentFailure(env) {
     return (
+        !env.AUTOMATIC_CHECK_ID &&
         env.GITHUB_ACTOR === CONTROL_APP_ACTOR &&
         env.REQUEST_ACTION === 'merge' &&
         /^[1-9][0-9]*$/.test(env.REQUEST_CHECK_ID || '')
@@ -97,6 +99,7 @@ function validateControlReceipt(check, verified, expectedAction, now = Date.now(
 }
 
 async function authorizeControl(env, verified, request) {
+    if (env.AUTOMATIC_CHECK_ID) return authorizeAutomaticMerge(env, verified);
     const documentFailure = verified.verdict.evidence?.documents === false;
     if (documentFailure)
         assert.ok(
