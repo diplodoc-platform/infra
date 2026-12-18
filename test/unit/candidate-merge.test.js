@@ -788,6 +788,9 @@ test('manual dispatch and the approval caller share a scoped read-only preview a
     assert.equal(automatic.needs, 'approve');
     assert.equal(automatic.if, "needs.approve.outputs.automatic == 'true'");
     assert.equal(automatic.uses, './.github/workflows/merge-verified-train.yml');
+    // Dispatch delivered CLI #2523 as a string despite the declared number input.
+    assert.equal(workflow.on.workflow_call.inputs.candidate_pr.type, 'number');
+    assert.equal(automatic.with.candidate_pr, '${{ fromJSON(inputs.candidate_pr) }}');
     assert.equal(automatic.with.dry_run, false);
     assert.equal(automatic.with.confirm_train_id, '${{ needs.approve.outputs.train-id }}');
     assert.equal(automatic.with.verifier_check_id, '${{ inputs.verifier_check_id }}');
