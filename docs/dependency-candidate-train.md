@@ -557,9 +557,17 @@ Testpack's verified baseline mismatch to prepare the group. The finding must
 match the exact source, old base, target, metapackage, profile and workflow
 attempt. Testpack must have stopped before executing either build. Alternatively,
 Refresh can retry a failed trusted comparison if metadata resolution and both
-builds succeeded in that exact attempt. A failed producer does not qualify.
-The source still needs green checks and a new successful deep comparison after
-the rebase.
+builds succeeded in that exact attempt.
+
+A stale prepared PR from `diplodoc-bot` has a narrower retry path. Required
+CI must be green and the metapackage must point to current master. In the
+same trusted attempt, metadata, reference, standalone checks and the workspace
+build must succeed. Only a failure of the changed package tests in the workspace
+with comparison stopped at the complete-build gate allows Refresh to rebase
+the existing PR. Other producer failures remain blocked.
+
+In both cases the new head needs fresh green CI and a successful deep
+comparison before Morning can build the CLI candidate.
 
 The next Morning independently checks source policy and required checks on the
 new heads. Refresh never treats old CI as evidence for the new commits. If the

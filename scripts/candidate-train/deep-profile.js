@@ -8,10 +8,9 @@ const {DEEP_PROFILES} = require('../dependency-verification-profiles');
 const COMPARISON = 'Run Selected Deep Profile / Trusted comparison (never executes package code)';
 const ACTIONS_APP = 15368;
 const PREPARE = 'Run Selected Deep Profile / Resolve immutable inputs (no package code)';
-const PRODUCERS = [
-    'Run Selected Deep Profile / Build reference on an isolated runner',
-    'Run Selected Deep Profile / Build candidate on an isolated runner',
-];
+const REFERENCE = 'Run Selected Deep Profile / Build reference on an isolated runner';
+const CANDIDATE = 'Run Selected Deep Profile / Build candidate on an isolated runner';
+const PRODUCERS = [REFERENCE, CANDIDATE];
 const WORKFLOWS = [
     '.github/workflows/dependency-deep-verification.yml',
     '.github/workflows/dependency-risk-assessment.yml',
@@ -91,6 +90,38 @@ function baselineMismatchName(item, run, metapackageSha) {
     return `dependency-baseline-mismatch-${run.id}-${run.run_attempt}-${digest}`;
 }
 
+const exactStep = (job, name, conclusion) =>
+    job.steps.filter((step) => step.name === name).length === 1 &&
+    job.steps.some(
+        (step) =>
+            step.name === name && step.status === 'completed' && step.conclusion === conclusion,
+    );
+
+function failedOnlyAt(job, name) {
+    return (
+        job.conclusion === 'failure' &&
+        Array.isArray(job.steps) &&
+        job.steps.every(
+            (step) => step.name === name || ['success', 'skipped'].includes(step.conclusion),
+        ) &&
+        exactStep(job, name, 'failure')
+    );
+}
+
+// A newer master may fix tests shipped by the changed package. Neither build
+// infrastructure errors nor unrelated test failures qualify for this retry.
+function matchesWorkspaceFailure(job, run) {
+    if (job.run_id !== run.id || job.run_attempt !== run.run_attempt) return false;
+    if (job.name === CANDIDATE)
+        return (
+            failedOnlyAt(job, 'Run changed package tests in metapackage context') &&
+            exactStep(job, 'Run standalone candidate checks', 'success') &&
+            exactStep(job, 'Build candidate testpack dependency graph', 'success')
+        );
+    if (job.name === COMPARISON) return failedOnlyAt(job, 'Require complete builds');
+    return job.conclusion === 'success';
+}
+
 // A failed comparison may authorize one rebase, never a build or merge.
 async function canRefreshFailedProfile(item, metapackageSha, checks, request) {
     if (
@@ -109,27 +140,20 @@ async function canRefreshFailedProfile(item, metapackageSha, checks, request) {
         const response = await request(route);
         return response.jobs;
     });
-    const exactStep = (job, name, conclusion) =>
-        job.steps.filter((step) => step.name === name).length === 1 &&
-        job.steps.some(
-            (step) =>
-                step.name === name && step.status === 'completed' && step.conclusion === conclusion,
-        );
     const prepare = stages.filter((job) => job.name === PREPARE);
     if (prepare.length === 1 && prepare[0].conclusion === 'success') {
         return [PREPARE, ...PRODUCERS, COMPARISON].every((name) => {
             const jobs = stages.filter((job) => job.name === name);
             const [job] = jobs;
-            return (
-                jobs.length === 1 &&
-                job.head_sha === item.sha &&
-                job.status === 'completed' &&
-                (name === COMPARISON
-                    ? check.details_url.endsWith(`/job/${job.id}`) && job.conclusion === 'failure'
-                    : job.conclusion === 'success')
-            );
+            if (jobs.length !== 1 || job.head_sha !== item.sha || job.status !== 'completed')
+                return false;
+            if (name === COMPARISON && !check.details_url.endsWith(`/job/${job.id}`)) return false;
+            if (item.prepared) return matchesWorkspaceFailure(job, run);
+            return job.conclusion === (name === COMPARISON ? 'failure' : 'success');
         });
     }
+    if (item.prepared) return false;
+
     const artifactName = baselineMismatchName(item, run, metapackageSha);
     const result = await request(
         `${prefix}${id}/artifacts?name=${encodeURIComponent(artifactName)}`,

@@ -488,12 +488,11 @@ async function planTrain(
                     repo,
                     'master',
                 );
-                // Only a stale native source can retry completed failures. Missing,
+                // Only a stale native source can retry failed required CI. Missing,
                 // pending or skipped checks are never evidence, even for a rebase.
+                const canRebase = refresh && stale && workspacePackage.sha === current;
                 const retryable =
-                    refresh &&
-                    stale &&
-                    workspacePackage.sha === current &&
+                    canRebase &&
                     pr.user.login === 'dependabot[bot]' &&
                     pr.head.ref.startsWith('dependabot/');
                 const publisher = {allowUnboundPublisher: true};
@@ -537,8 +536,11 @@ async function planTrain(
                 try {
                     await requireDeepProfile(item, checks, request);
                 } catch (error) {
+                    // A prepared lock update still needs green required checks. Only the
+                    // verified workspace-test failure may trigger a fresh attempt.
+                    const retryPrepared = canRebase && item.prepared && green;
                     if (
-                        !retryable ||
+                        !(retryable || retryPrepared) ||
                         !(await canRefreshFailedProfile(item, metapackageSha, checks, request))
                     )
                         throw error;
