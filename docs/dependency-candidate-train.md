@@ -633,7 +633,25 @@ generates changes for that group only and preserves unrelated lock entries.
 An older lock-only Dependabot PR can be superseded by a newer compatible target
 in the same major when every other entry it changed already matches master.
 Refresh proves this during planning and repeats the proof before publication.
-The older PR remains open. Any unapplied companion change still blocks preparation.
+If a consumer already uses a newer stable version in the same major, automatic
+Refresh takes the highest installed version across current group consumers as
+the minimum target. It can reuse matching PRs and keeps unchanged consumers
+at their exact submodule commits. An explicit target stays exact. It may also
+select a higher version already locked by the CLI for that dependency.
+A separate Dependabot tooling PR can coexist if the tool itself newly requires
+a higher version of the dev dependency and its declaration is unchanged.
+That independent PR stays open and supplies no candidate evidence.
+
+A replacement bot commit records the original PR number and SHA. Only after
+the whole group merges, the merge job rechecks the original lock-only diff,
+head and merged version before closing the superseded PR with a comment.
+Changed, held, draft or ambiguous originals remain open.
+
+An unchanged manifest can require up to five extra lock entries to advance.
+Each must be an existing transitive provider whose old version fails a new
+required range along a chain from the target. All incoming ranges must admit
+the new provider. New paths, unrelated changes, direct companions and major
+upgrades are rejected. Risk and CI are evaluated on the resulting diff.
 Normal preparation keeps manifest ranges. For an explicit `target` with one
 verified Dependabot PR that updates an unregistered exact pin within one minor
 series, Refresh may use that PR to identify the version even when its CI is red.

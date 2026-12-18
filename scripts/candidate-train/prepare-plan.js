@@ -2,7 +2,8 @@
 
 const assert = require('node:assert/strict');
 const {isDeepStrictEqual} = require('node:util');
-const {OWNER, SHA, pages} = require('./common');
+const {lookup} = require('./peer-policy');
+const {OWNER, SHA, pages, fileAt, SECTIONS} = require('./common');
 const {
     preparedBranch,
     preparation,
@@ -10,7 +11,78 @@ const {
     lockedVersion,
     touchesInput,
 } = require('./prepare-policy');
+const {declares} = require('./cohort');
+const {matchingHold} = require('./holds');
 const {satisfiesStable} = require('./peer-range');
+
+// A stale lock-only PR can suggest the dependency, never the contents of its replacement.
+function retargetGroup(group, {graph, baselines, sources, inputs, holds, target, cliVersion}) {
+    const {name, version} = group.dependency;
+    const consumers = graph.filter(
+        (node) => !['cli', 'vsc'].includes(node.repo) && declares(node.manifest, name),
+    );
+    let floor = version;
+    for (const {repo} of consumers) {
+        const current = baselines.get(`${repo}:${name}`)?.version;
+        if (!satisfiesStable(current, '*') || current.split('.')[0] !== version.split('.')[0])
+            return;
+        if (satisfiesStable(current, `>${floor}`)) floor = current;
+    }
+    if (floor === version) return;
+    // Explicit targets stay exact. Only a pin observed in the CLI can raise the floor further.
+    if (target && target !== `${name}@${floor}`) {
+        if (
+            target !== `${name}@${cliVersion}` ||
+            !satisfiesStable(cliVersion, `>${floor}`) ||
+            cliVersion.split('.')[0] !== version.split('.')[0]
+        )
+            return;
+        floor = cliVersion;
+    }
+    const dependency = {name, version: floor};
+    if (matchingHold(dependency, holds)) return;
+
+    const baseline = [];
+    const missing = [];
+    const requests = [];
+    for (const {repo, sha} of consumers) {
+        if (baselines.get(`${repo}:${name}`).version === floor) {
+            baseline.push({repo, sha});
+            continue;
+        }
+        const matches = [...sources.values()].filter(
+            (item) =>
+                item.repo === repo &&
+                isDeepStrictEqual(inputs.get(`${repo}#${item.number}`), dependency),
+        );
+        if (matches.length > 1) return;
+        if (matches.length) requests.push({repo, number: matches[0].number});
+        else missing.push(repo);
+    }
+    if (!missing.length) return;
+    const replacements = group.requests
+        .filter(({repo}) => missing.includes(repo))
+        .map(({repo, number}) => {
+            const {sha} = sources.get(`${repo}#${number}`);
+            return {repo, number, sha};
+        });
+    if (
+        !replacements.length ||
+        replacements.some(({repo, number}) => {
+            const source = sources.get(`${repo}#${number}`);
+            return source.prepared || source.reconciles;
+        })
+    )
+        return;
+    return {
+        dependency,
+        risk: group.risk,
+        requests,
+        replacements,
+        missing: missing.sort(),
+        baseline: baseline.sort((a, b) => a.repo.localeCompare(b.repo)),
+    };
+}
 
 async function readInputs(readSource, repo, base, head) {
     return Promise.all([
@@ -47,6 +119,35 @@ function supersededLockUpdate([before, after, oldLock, newLock], currentLock, {n
     );
 }
 
+// A separate tooling upgrade may have to raise this dev dependency further.
+// Do not consume or close that PR. It will need fresh evidence on its own base.
+function requiredByOtherTool([before, after, oldLock, newLock], {name, version}) {
+    const offered = lockedVersion(newLock, name);
+    if (
+        !before.devDependencies?.[name] ||
+        !SECTIONS.every((section) => before[section]?.[name] === after[section]?.[name]) ||
+        !satisfiesStable(offered, `>${version}`) ||
+        offered.split('.')[0] !== version.split('.')[0]
+    )
+        return false;
+    return Object.keys(before.devDependencies).some((tool) => {
+        if (tool === name || !after.devDependencies?.[tool]) return false;
+        const key = `node_modules/${tool}`;
+        const old = oldLock.packages[key];
+        const next = newLock.packages[key];
+        const range = next?.dependencies?.[name];
+        return (
+            old &&
+            next &&
+            satisfiesStable(next.version, `>${old.version}`) &&
+            lookup(newLock, key, name) === `node_modules/${name}` &&
+            satisfiesStable(version, old.dependencies?.[name]) &&
+            satisfiesStable(offered, range) &&
+            !satisfiesStable(version, range)
+        );
+    });
+}
+
 async function assertNoCompetingPull(repo, name, pulls, readSource, request, pinSeed, proposed) {
     for (const pr of pulls) {
         if (
@@ -75,14 +176,27 @@ async function assertNoCompetingPull(repo, name, pulls, readSource, request, pin
             pr.user?.login === 'dependabot[bot]' &&
             pr.head.repo?.full_name === `${OWNER}/${repo}` &&
             pr.head.ref?.startsWith('dependabot/') &&
-            files.length === 1 &&
-            files[0].filename === 'package-lock.json' &&
-            files[0].status === 'modified'
+            files.every(
+                ({filename, status}) =>
+                    status === 'modified' &&
+                    ['package.json', 'package-lock.json'].includes(filename),
+            )
         ) {
+            if (
+                proposed.retarget &&
+                pr.head.ref.startsWith('dependabot/npm_and_yarn/') &&
+                requiredByOtherTool(values, proposed.dependency)
+            )
+                continue;
             const currentLock = JSON.parse(
                 await readSource(repo, proposed.baseSha, 'package-lock.json'),
             );
-            if (supersededLockUpdate(values, currentLock, proposed.dependency)) continue;
+            if (
+                files.length === 1 &&
+                files[0].filename === 'package-lock.json' &&
+                supersededLockUpdate(values, currentLock, proposed.dependency)
+            )
+                continue;
         }
 
         assert.fail(`${repo}#${pr.number} already changes ${name}`);
@@ -96,6 +210,7 @@ async function findPreparation(groups, graph, masters, pulls, readSource, reques
         try {
             const missing = [];
             for (const repo of group.missing) {
+                assert.ok(masters.has(repo), `${repo}: outside the requested repository scope`);
                 const node = graph.find((item) => item.repo === repo);
                 assert.equal(
                     masters.get(repo),
@@ -131,7 +246,7 @@ async function findPreparation(groups, graph, masters, pulls, readSource, reques
                     readSource,
                     request,
                     group.pinSeed,
-                    {baseSha, dependency: group.dependency},
+                    {baseSha, dependency: group.dependency, retarget: Boolean(group.replacements)},
                 );
             }
             return {group: {...group, missing}, blocked};
@@ -142,4 +257,53 @@ async function findPreparation(groups, graph, masters, pulls, readSource, reques
     return {group: null, blocked};
 }
 
-module.exports = {findPreparation, assertNoCompetingPull};
+// The trailer is bound to the verified bot commit. Never take a PR number from an editable body.
+async function closeReplacedPull(item, dependency, request) {
+    const prefix = `/repos/${OWNER}/${item.repo}`;
+    const commit = await request(`${prefix}/git/commits/${item.sha}`);
+    const match = /\n\nReplaces-Dependabot: #([1-9]\d*) ([a-f0-9]{40})$/.exec(commit.message);
+    if (!match) return;
+    const number = Number(match[1]);
+    assert.ok(Number.isSafeInteger(number) && number !== item.number);
+    const route = `${prefix}/pulls/${number}`;
+    const unchanged = (pr) =>
+        pr.state === 'open' &&
+        !pr.draft &&
+        pr.user.login === 'dependabot[bot]' &&
+        pr.base.ref === 'master' &&
+        pr.head.repo?.full_name === `${OWNER}/${item.repo}` &&
+        pr.head.ref.startsWith('dependabot/') &&
+        pr.head.sha === match[2] &&
+        pr.commits === 1 &&
+        !pr.labels.some(({name}) => name === 'dependency-train:hold');
+    const original = await request(route);
+    if (!unchanged(original)) return;
+    const files = await pages(`${route}/files`, request);
+    if (
+        files.length !== 1 ||
+        files[0].filename !== 'package-lock.json' ||
+        files[0].status !== 'modified'
+    )
+        return;
+    const read = (repo, sha, path) => fileAt(repo, sha, path, request);
+    const base = (await request(`${prefix}/git/commits/${match[2]}`)).parents;
+    assert.equal(base.length, 1);
+    const values = await readInputs(read, item.repo, base[0].sha, match[2]);
+    const merged = JSON.parse(await read(item.repo, item.commit, 'package-lock.json'));
+    if (
+        lockedVersion(merged, dependency.name) !== dependency.version ||
+        !supersededLockUpdate(values, merged, dependency) ||
+        !unchanged(await request(route))
+    )
+        return;
+    const closed = await request(route, {method: 'PATCH', body: {state: 'closed'}});
+    assert.ok(closed.state === 'closed' && closed.merged === false && closed.head.sha === match[2]);
+    await request(`${prefix}/issues/${number}/comments`, {
+        method: 'POST',
+        body: {
+            body: `Superseded by #${item.number} in the verified ${dependency.name}@${dependency.version} group.`,
+        },
+    });
+}
+
+module.exports = {findPreparation, assertNoCompetingPull, retargetGroup, closeReplacedPull};

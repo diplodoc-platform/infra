@@ -8,7 +8,11 @@ const {
     assertPreparedDeepCI,
     hasAppReconciliationCI,
 } = require('../../scripts/candidate-train/prepare-ci');
-const {preparedBranch, preparation} = require('../../scripts/candidate-train/prepare-policy');
+const {
+    preparedBranch,
+    preparation,
+    verifyRegistryChanges,
+} = require('../../scripts/candidate-train/prepare-policy');
 const {generateLock, validateProposal} = require('../../scripts/candidate-train/prepare-lock');
 const {publishPreparation} = require('../../scripts/candidate-train/prepare-publish');
 
@@ -368,6 +372,75 @@ test('accepts the current and distribution trees for Components and Transform', 
             }));
         }
     }
+});
+
+test('prepared postcss upgrade may move only the necessary shared source-map-js provider', async () => {
+    const target = {name: 'postcss', version: '8.5.34'};
+    const manifest = {devDependencies: {postcss: '^8.4.27'}};
+    const provider = (name, version) => ({
+        version,
+        resolved: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`,
+        integrity: `sha512-${Buffer.alloc(64).toString('base64')}`,
+    });
+    const child = 'node_modules/source-map-js';
+    const parent = 'node_modules/postcss';
+    const sibling = 'node_modules/css-tree';
+    const oldLock = {
+        lockfileVersion: 3,
+        packages: {
+            '': manifest,
+            [parent]: {...provider('postcss', '8.5.30'), dependencies: {'source-map-js': '^1.2.2'}},
+            [child]: provider('source-map-js', '1.2.2'),
+            [sibling]: {version: '1.0.0', dependencies: {'source-map-js': '^1.0.1'}},
+        },
+    };
+    const next = structuredClone(oldLock);
+    next.packages[parent] = {
+        ...provider('postcss', target.version),
+        dependencies: {'source-map-js': '^1.2.4'},
+    };
+    next.packages[child] = provider('source-map-js', '1.2.4');
+    const check = () =>
+        validateProposal(
+            {repo: 'transform', baseSha: sha('c')},
+            {dependency: target},
+            manifest,
+            oldLock,
+            next,
+            [],
+            'high',
+        );
+    assert.ok(check().maxRisk);
+    const registry = structuredClone(next);
+    const read = async (url) => {
+        const name = new URL(url).pathname.split('/')[1];
+        const entry = registry.packages['node_modules/' + name];
+        return {
+            ok: true,
+            json: async () => ({
+                name,
+                version: entry.version,
+                dependencies: entry.dependencies,
+                dist: {integrity: entry.integrity, tarball: entry.resolved},
+            }),
+        };
+    };
+    assert.deepEqual(await verifyRegistryChanges(oldLock, next, target, read), ['source-map-js']);
+    registry.packages[parent].dependencies['source-map-js'] = '^1.2.2';
+    await assert.rejects(
+        verifyRegistryChanges(oldLock, next, target, read),
+        /unverified registry ranges/,
+    );
+    next.packages[parent].dependencies['source-map-js'] = '^1.2.2';
+    assert.throws(check, /Unrelated lockfile/);
+    next.packages[parent].dependencies['source-map-js'] = '^1.2.4';
+    next.packages[sibling].dependencies['source-map-js'] = '1.2.2';
+    oldLock.packages[sibling].dependencies['source-map-js'] = '1.2.2';
+    assert.throws(check, /parent range/);
+    next.packages[child].resolved = 'https://invalid.invalid/tarball';
+    assert.throws(check, /package identity/);
+    next.packages[child] = oldLock.packages[child];
+    assert.throws(check, /unresolved dependency/);
 });
 
 module.exports = {tests};

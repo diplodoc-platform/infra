@@ -2,7 +2,15 @@
 
 const assert = require('node:assert/strict');
 const {createHash} = require('node:crypto');
-const {PACKAGE} = require('./cohort');
+const {isDeepStrictEqual} = require('node:util');
+const {PACKAGE, declares} = require('./cohort');
+const {lookup} = require('./peer-policy');
+const {
+    MAX_EXTRA_DEPENDENCIES,
+    declaredEdges,
+    packageName,
+    registryIdentity,
+} = require('./reconcile-lock');
 const {OWNER} = require('./common');
 const {satisfiesStable} = require('./peer-range');
 const {filterEntriesForRepo} = require('../generate-dependency-policy');
@@ -70,6 +78,90 @@ function assertUnregisteredPin(repo, name, registry) {
     );
 }
 
+// Follow only newly mandatory upgrades, resolving each edge in its own npm context.
+// A shared provider must still satisfy *all* parents, including peers and build tools.
+function validateRequiredChildren(manifest, before, after, primary, extra) {
+    assert.ok(extra.length <= MAX_EXTRA_DEPENDENCIES, 'Too many required lockfile updates');
+    const edges = declaredEdges(after, (parent) =>
+        parent ? ['dependencies', 'optionalDependencies', 'peerDependencies'] : SECTIONS,
+    );
+    const required = new Set([primary]);
+    for (const parent of required) {
+        const previous = before.packages[parent];
+        const entry = after.packages[parent];
+        for (const [name, range] of Object.entries(entry.dependencies || {})) {
+            const key = lookup(after, parent, name);
+            assert.ok(
+                key && satisfiesStable(after.packages[key].version, range),
+                `${parent}: unresolved dependency ${name}`,
+            );
+            if (satisfiesStable(before.packages[key].version, range)) continue;
+            const oldRange = previous.dependencies?.[name];
+            assert.ok(
+                oldRange && satisfiesStable(before.packages[key].version, oldRange),
+                `${parent}: no verified previous range for ${name}`,
+            );
+            required.add(key);
+        }
+    }
+
+    for (const key of extra) {
+        const name = packageName(key);
+        assert.match(name, PACKAGE);
+        const old = before.packages[key];
+        const entry = after.packages[key];
+        assert.ok(
+            required.has(key) && !declares(manifest, name),
+            'Unrelated lockfile entries changed',
+        );
+        assert.ok(
+            registryIdentity(name, old) && registryIdentity(name, entry),
+            `${key}: unexpected transitive package identity`,
+        );
+        assert.ok(
+            old.version.split('.')[0] === entry.version.split('.')[0] &&
+                satisfiesStable(entry.version, `>${old.version}`),
+            `${key}: expected a non-major upgrade`,
+        );
+        assert.ok(
+            edges.get(key)?.every(({range}) => satisfiesStable(entry.version, range)),
+            `${key}: transitive upgrade outside a parent range`,
+        );
+    }
+}
+
+// The privileged job independently verifies the range changes in the secretless npm artifact.
+async function verifyRegistryChanges(before, after, target, request = fetch) {
+    const changed = Object.keys(after.packages).filter(
+        (key) => key && !isDeepStrictEqual(before.packages[key], after.packages[key]),
+    );
+    if (changed.length < 2) return [];
+    assert.ok(changed.length <= MAX_EXTRA_DEPENDENCIES + 1);
+    for (const key of changed) {
+        const name = packageName(key);
+        const entry = after.packages[key];
+        assert.match(name, PACKAGE);
+        assert.ok(registryIdentity(name, entry));
+        const response = await request(
+            `https://registry.npmjs.org/${encodeURIComponent(name)}/${entry.version}`,
+            {redirect: 'error', signal: AbortSignal.timeout(15000)},
+        );
+        assert.ok(response.ok, `Missing registry metadata for ${name}@${entry.version}`);
+        const metadata = await response.json();
+        assert.equal(metadata.name, name);
+        assert.equal(metadata.version, entry.version);
+        assert.equal(metadata.dist.integrity, entry.integrity);
+        assert.equal(metadata.dist.tarball, entry.resolved);
+        for (const section of ['dependencies', 'optionalDependencies', 'peerDependencies'])
+            assert.deepEqual(
+                entry[section] || {},
+                metadata[section] || {},
+                `${name}: unverified registry ranges`,
+            );
+    }
+    return changed.filter((key) => key !== `node_modules/${target.name}`).map(packageName);
+}
+
 function validatePreparedLock(manifest, before, after, target, updated = manifest) {
     const {section} = preparation(manifest, before, target, updated !== manifest);
     assert.equal(before.lockfileVersion, 3);
@@ -87,7 +179,19 @@ function validatePreparedLock(manifest, before, after, target, updated = manifes
                   [section]: {...root[section], [target.name]: updated[section][target.name]},
               };
     assert.deepEqual(nextRoot, expectedRoot, 'Unrelated lockfile root changes');
-    assert.deepEqual(remaining, unchanged, 'Unrelated lockfile entries changed');
+    assert.deepEqual(
+        Object.keys(remaining).sort(),
+        Object.keys(unchanged).sort(),
+        'Unrelated lockfile entries changed',
+    );
+    const extra = Object.keys(remaining).filter(
+        (path) => !isDeepStrictEqual(remaining[path], unchanged[path]),
+    );
+    if (extra.length || entry?.dependencies) {
+        if (extra.length)
+            assert.equal(updated, manifest, 'Unexpected transitive changes with a pin update');
+        validateRequiredChildren(manifest, before, after, key, extra);
+    }
     assert.equal(entry?.version, target.version);
     const basename = target.name.split('/').at(-1);
     assert.equal(
@@ -123,6 +227,7 @@ module.exports = {
     preparation,
     assertUnregisteredPin,
     validatePinSeed,
+    verifyRegistryChanges,
     validatePreparedLock,
     touchesInput,
 };

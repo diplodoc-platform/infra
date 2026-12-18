@@ -17,6 +17,8 @@ const {
 } = require('./control-authorization');
 const {packageRegistrationsAt} = require('./metapackage');
 const {selectMergeMethod, rebaseTrees, verifyRebase} = require('./merge-method');
+const {isPreparedSource, preparedBranch} = require('./prepare-policy');
+const {closeReplacedPull} = require('./prepare-plan');
 const {candidateFile} = require('./open-candidate');
 const {assertNotHeld, readSourceHold} = require('./holds');
 
@@ -110,6 +112,10 @@ async function sourceReady(item, request, token, evidence, operator, plan) {
     assert.equal(pr.head.sha, item.sha, `${item.repo}: source head changed`);
     const hold = await readSourceHold(item.repo, pr, request);
     if (hold) assertNotHeld(plan.cohort.dependency, [hold]);
+    const prepared =
+        isPreparedSource(pr) && pr.head.ref === preparedBranch(plan.cohort.dependency)
+            ? {prepared: true}
+            : {};
     if (pr.merged === true) {
         const commit = await request(`${prefix}/git/commits/${pr.merge_commit_sha}`);
         if (commit.parents[0]?.sha !== item.baseSha) {
@@ -124,6 +130,7 @@ async function sourceReady(item, request, token, evidence, operator, plan) {
             repo: item.repo,
             number: item.number,
             sha: item.sha,
+            ...prepared,
             merged: true,
             commit: pr.merge_commit_sha,
         };
@@ -151,6 +158,7 @@ async function sourceReady(item, request, token, evidence, operator, plan) {
         repo: item.repo,
         number: item.number,
         sha: item.sha,
+        ...prepared,
         merged: false,
         mergeMethod,
     };
@@ -348,6 +356,15 @@ async function mergeTrain(
                     merged.parents[0]?.sha,
                     item.baseSha,
                     `${item.repo}: merged baseline differs from the verified baseline`,
+                );
+            }
+        }
+        for (const row of report.sources.filter((source) => source.prepared)) {
+            try {
+                await closeReplacedPull(row, plan.cohort.dependency, request);
+            } catch (error) {
+                console.warn(
+                    `${row.repo}#${row.number}: check superseded PR manually (${error.message})`,
                 );
             }
         }
