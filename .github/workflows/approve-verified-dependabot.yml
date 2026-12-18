@@ -1,4 +1,5 @@
 name: Approve Verified Dependabot Sources
+run-name: 'Approve candidates #${{ inputs.candidate_pr }} · check ${{ inputs.verifier_check_id }} · ${{ inputs.candidate_sha }}'
 
 on:
   workflow_dispatch:
@@ -22,6 +23,7 @@ concurrency:
 
 jobs:
   approve:
+    name: Approve verified candidates
     if: >-
       github.repository == 'diplodoc-platform/infra' &&
       github.ref == 'refs/heads/master' &&

@@ -258,6 +258,14 @@ For example, set the general ceiling to `high` and the automatic ceiling to
    Inspect the approval run and its merge progress artifact for partial failures.
    Resolve blockers and use the manual preview to confirm remaining work.
 
+The approval workflow exposes its existing decision to observers. The run title
+`Approve candidates #<PR> · check <ID> · <SHA>` identifies the verified CLI
+candidate. The `Approve verified candidates` job publishes a versioned
+`Dependency train approval` notice with the train ID, group risk and automatic
+mode. A successful approval alone does not mean a merge happened. Inspect the
+parent attempt and the nested `automatic-merge / finish` result. These fields
+are for reporting only and never grant merge authority.
+
 Set the enable switch to `false` to disable new automatic runs. Check active runs
 separately. Changing a variable alone does not dispatch a workflow.
 
