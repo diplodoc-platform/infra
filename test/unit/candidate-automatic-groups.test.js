@@ -3,6 +3,8 @@ const path = require('node:path');
 const {apiFixture} = require('../helpers/candidate-api');
 const {inspectDirectCli} = require('../../scripts/candidate-train/direct-cli');
 const {matchingHold} = require('../../scripts/candidate-train/holds');
+const {sourceDependency} = require('../../scripts/candidate-train/cohort');
+const {preparationStatus} = require('../../scripts/candidate-train/open-candidate');
 const {planTrain} = require('../../scripts/candidate-train/plan');
 const {proposalFor, renderProposal} = require('../../scripts/candidate-train/group-proposal');
 const {planId, validatePlan} = require('../../scripts/candidate-train/common');
@@ -31,6 +33,123 @@ const select = (api, variables = env, options) =>
     inRepository(() => planTrain(variables, api.request, api.evidence, options));
 const revalidate = (plan, variables, api) =>
     inRepository(() => revalidateSources(plan, variables, api.request, api.evidence));
+
+test('Morning batches whole independent groups, rechecks canonical inputs and keeps fallbacks single', async () => {
+    const api = apiFixture();
+    const first = api.addPull('alpha', 1, {dependency: '@types/a'});
+    api.addPull('beta', 2, {dependency: '@types/a'});
+    const third = api.addPull('gamma', 3, {dependency: '@types/b'});
+    api.addPull('delta', 4, {dependency: '@types/c'});
+    const batch = {...env, DEPENDENCY_TRAIN_BATCH_SIZE: '3'};
+    const plain = await select(api);
+    assert.deepEqual(
+        plain.selected.map((item) => item.repo),
+        ['alpha', 'beta'],
+    );
+    assert.equal((await select(api, {...batch, DEPENDENCY_TRAIN_BATCH_SIZE: '1'})).id, plain.id);
+    const plan = await select(api, batch, {includeAlternatives: true});
+    assert.equal(plan.cohort.batch, true);
+    assert.deepEqual(
+        plan.selected.map((item) => item.repo),
+        ['alpha', 'beta', 'delta', 'gamma'],
+    );
+    assert.deepEqual(
+        plan.cohort.dependency.related.map((item) => item.name),
+        ['@types/b', '@types/c'],
+    );
+    assert.equal(plan.alternatives.length, 2);
+    assert.ok(plan.alternatives.every((item) => !item.cohort.batch));
+    await revalidate(plan, batch, api);
+    await revalidate(plan.alternatives[0], {...batch, TRAIN_GROUP_OFFSET: '1'}, api);
+    await assert.rejects(revalidate(plan, env, api), /Canonical cohort/);
+    const two = await select(api, {...batch, DEPENDENCY_TRAIN_BATCH_SIZE: '2'});
+    assert.equal(two.selected.length, 3);
+    const targeted = await select(api, {
+        ...batch,
+        GITHUB_EVENT_NAME: 'workflow_dispatch',
+        DEPENDENCY_TRAIN_COHORT_TARGET: '@types/a@1.1.0',
+    });
+    assert.equal(targeted.id, plain.id);
+    await assert.rejects(select(api, {...batch, DEPENDENCY_TRAIN_BATCH_SIZE: '4'}), /BATCH_SIZE/);
+    api.hold(third, plan.cohort.dependency);
+    await assert.rejects(revalidate(plan, batch, api));
+    assert.equal((await select(api, batch)).selected.length, 0);
+    const newer = structuredClone(plan.cohort.dependency);
+    newer.related[0].version = '1.2.0';
+    api.hold(third, newer);
+    assert.deepEqual(
+        (await select(api, batch)).selected.map((item) => item.repo),
+        ['gamma'],
+    );
+    third.labels = [];
+    api.hold(first, {name: '@types/a', version: '1.1.0'});
+    assert.deepEqual(
+        (await select(api, batch)).selected.map((item) => item.repo),
+        ['delta', 'gamma'],
+    );
+});
+
+test('Refresh pins the primary while publication rechecks every additional source', async () => {
+    const api = apiFixture();
+    api.addPull('alpha', 1, {dependency: '@types/a'});
+    const secondary = api.addPull('beta', 2, {dependency: '@types/b'});
+    const seed = await select(api);
+    const sources = seed.selected.map(({repo, number, sha, baseSha}) => ({
+        repo,
+        number,
+        sha,
+        baseSha,
+    }));
+    const receipt = {
+        toolSha: seed.toolSha,
+        metapackageSha: seed.metapackageSha,
+        cliSha: seed.cli.sha,
+        dependency: seed.cohort.dependency,
+        baseline: [],
+        sources: seed.selected,
+        previousSources: sources,
+    };
+    const variables = {
+        ...env,
+        GITHUB_REPOSITORY: 'diplodoc-platform/infra',
+        GITHUB_REF: 'refs/heads/master',
+        DEPENDENCY_TRAIN_BATCH_SIZE: '2',
+        DEPENDENCY_TRAIN_REFRESH_RECEIPT: JSON.stringify(receipt),
+    };
+    const plan = await select(api, variables);
+    assert.deepEqual(sourceDependency(plan, 'beta'), {name: '@types/b', version: '1.1.0'});
+    assert.ok((await preparationStatus(plan, async () => [], undefined, receipt)).available);
+    await revalidate(plan, variables, api);
+    secondary.head.sha = 'f'.repeat(40);
+    await assert.rejects(revalidate(plan, variables, api));
+});
+
+test('batch contract rejects overlap, unsafe risk, incomplete sources and disguised linked updates', async () => {
+    const api = apiFixture();
+    api.addPull('alpha', 1, {dependency: '@types/a'});
+    api.addPull('beta', 2, {dependency: '@types/b'});
+    const plan = await select(api, {...env, DEPENDENCY_TRAIN_BATCH_SIZE: '2'});
+    const change = (mutate) => {
+        const copy = structuredClone(plan);
+        mutate(copy);
+        copy.id = planId(copy);
+        assert.throws(() => validatePlan(copy));
+    };
+    change((p) => delete p.cohort.batch);
+    change((p) => p.cohort.dependency.related.push({name: '@types/missing', version: '1.1.0'}));
+    change((p) => Object.assign(p.selected[1], {risk: 'high', profile: 'document-transform'}));
+    change((p) => {
+        p.selected.pop();
+        p.cohort.requests.pop();
+    });
+    change((p) => {
+        for (const node of [...p.graph, ...p.selected].filter((n) => n.repo === 'alpha'))
+            node.manifest.dependencies['@diplodoc/beta'] = '*';
+    });
+    const tampered = structuredClone(plan);
+    tampered.cohort.dependency.related[0].version = '1.1.1';
+    assert.throws(() => validatePlan(tampered));
+});
 
 test('automatic groups use the complete shared input across more than three repositories', async () => {
     const api = apiFixture();

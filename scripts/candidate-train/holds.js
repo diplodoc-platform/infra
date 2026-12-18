@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const {OWNER, pages} = require('./common');
-const {dependencyTargets, validateDependencyTargets} = require('./cohort');
+const {dependencyTargets, validateDependencyTargets, linkedFamily} = require('./cohort');
 
 const HOLD_LABEL = 'dependency-train:hold';
 const HOLD_MARKER = '<!-- dependency-train:hold:v1 ';
@@ -29,18 +29,21 @@ async function readSourceHold(repo, pr, request) {
     const marker = record.body.split('\n')[0];
     assert.ok(marker.endsWith(' -->') && marker.length <= 2048);
     const dependency = JSON.parse(marker.slice(HOLD_MARKER.length, -4));
-    validateDependencyTargets(dependency);
-    return {repo, number, dependency};
+    // Viewer writes a single exact marker on each source, including for a batch.
+    const independent =
+        dependency.related && !linkedFamily(dependencyTargets(dependency).map(({name}) => name));
+    validateDependencyTargets(dependency, independent);
+    return {repo, number, dependency, ...(independent ? {independent: true} : {})};
 }
 
 function matchingHoldTargets(targets, holds) {
     const versions = new Set(targets.map(({name, version}) => `${name}@${version}`));
 
-    return holds.find(({dependency}) =>
-        dependencyTargets(dependency).every(({name, version}) =>
-            versions.has(`${name}@${version}`),
-        ),
-    );
+    return holds.find(({dependency, independent}) => {
+        const targets = dependencyTargets(dependency);
+        const matches = ({name, version}) => versions.has(name + '@' + version);
+        return independent ? targets.some(matches) : targets.every(matches);
+    });
 }
 
 function matchingHold(dependency, holds) {

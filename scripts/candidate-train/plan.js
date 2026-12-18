@@ -41,9 +41,10 @@ const {
 } = require('./waves');
 
 const SUMMARY_LIMIT = 100;
+const {batchGroups, combinePlans} = require('./batch');
 const {planCohort} = require('./cohort-plan');
 const {changedInput, automaticGroups} = require('./automatic-groups');
-const {declares, dependencyTargets} = require('./cohort');
+const {declares, dependencyTargets, primaryDependency} = require('./cohort');
 const {riskSelection, groupRisk, assertRiskAllowed} = require('./risk');
 const {requireDeepProfile, canRefreshFailedProfile} = require('./deep-profile');
 const {DEEP_PROFILES} = require('../dependency-verification-profiles');
@@ -872,7 +873,9 @@ async function planTrain(
               );
         const plans = [];
         const sources = new Map(inventory.map((item) => [`${item.repo}#${item.number}`, item]));
-        for (const group of groupsToPlan) {
+        const batch = batchGroups(env, groupsToPlan[0], eligibleGroups, graph, sources);
+        const toVerify = [...new Set([...groupsToPlan, ...batch])];
+        for (const group of toVerify) {
             const plan = await planCohort(
                 {
                     ...env,
@@ -919,7 +922,10 @@ async function planTrain(
             plans.push(plan);
         }
         if (plans.length) {
-            const [plan, ...alternatives] = plans;
+            const plan = batch.length
+                ? combinePlans(batch.map((group) => plans[toVerify.indexOf(group)]))
+                : plans[0];
+            const alternatives = plans.slice(1, groupsToPlan.length);
             return {
                 ...plan,
                 automaticGroups: automaticReport,
@@ -1000,7 +1006,9 @@ function renderSelection(plan) {
     if (plan.schema === 2) {
         return [
             plan.automaticGroups
-                ? '## Automatic coordinated dependency group'
+                ? plan.cohort.batch
+                    ? '## Automatic batch of independent groups'
+                    : '## Automatic coordinated dependency group'
                 : '## Manual dependency cohort',
             '',
             `${plan.selected.length} exact source PRs; the group is indivisible and is **not yet verified**.`,
@@ -1147,7 +1155,7 @@ async function select(env, mode) {
         assert.equal(mode, 'resume');
         const discovered = validatePlan(read('train-plan.json'));
         if (discovered.selected.length)
-            assert.deepEqual(discovered.cohort?.dependency, receipt.dependency);
+            assert.deepEqual(primaryDependency(discovered), receipt.dependency);
         const request = (route) => github(route, {token: env.GH_TOKEN});
         await waitForRefreshedGroup(receipt, request, env.GH_TOKEN);
     }

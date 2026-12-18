@@ -26,7 +26,7 @@ function dependencyTargets(dependency) {
     return [{name, version}, ...related];
 }
 
-function validateDependencyTargets(dependency) {
+function validateDependencyTargets(dependency, batch = false) {
     assert.deepEqual(Object.keys(dependency).sort(), [
         'name',
         ...(dependency.related ? ['related'] : []),
@@ -39,7 +39,13 @@ function validateDependencyTargets(dependency) {
         assert.match(target.name, PACKAGE);
         assert.match(target.version, VERSION, 'Missing stable exact cohort dependency version');
     }
-    if (dependency.related) {
+    if (batch) {
+        assert.ok(targets.length >= 2 && targets.length <= 3, 'Invalid batch size');
+        assert.equal(new Set(names).size, names.length, 'Duplicate batch dependency');
+        for (const [index, name] of names.entries())
+            for (const other of names.slice(index + 1))
+                assert.ok(!linkedFamily([name, other]), 'Keep linked dependencies together');
+    } else if (dependency.related) {
         assert.ok(targets.length >= 2 && linkedFamily(names), 'Unrelated direct dependencies');
         assert.deepEqual(
             names,
@@ -99,6 +105,7 @@ function validateCohort(plan) {
     assert.deepEqual(
         Object.keys(cohort).sort(),
         [
+            ...(cohort.batch === true ? ['batch'] : []),
             ...(cohort.dependency ? ['dependency'] : []),
             ...(cohort.baseline ? ['baseline'] : []),
             ...(cohort.companions ? ['companions'] : []),
@@ -117,8 +124,9 @@ function validateCohort(plan) {
     for (const node of selected) {
         assertRiskProfile(node.risk, node.profile);
     }
+    if (cohort.batch) assert.ok(cohort.dependency, 'A batch requires exact targets');
     if (cohort.dependency) {
-        const targets = validateDependencyTargets(cohort.dependency);
+        const targets = validateDependencyTargets(cohort.dependency, cohort.batch);
         const consumes = (node) => targets.some(({name}) => declares(node.manifest, name));
         const baseline = cohort.baseline || [];
         assert.ok(Array.isArray(baseline) && baseline.length <= MAX_COHORT_SIZE);
@@ -166,6 +174,18 @@ function validateCohort(plan) {
     }
 }
 
+function primaryDependency(plan) {
+    const dependency = plan.cohort?.dependency;
+    return plan.cohort?.batch ? dependencyTargets(dependency)[0] : dependency;
+}
+
+function sourceDependency(plan, repo) {
+    if (!plan.cohort.batch) return plan.cohort.dependency;
+    const targets = sharedDependenciesFor(plan, repo);
+    assert.equal(targets.length, 1, 'Expected one batch target per source');
+    return targets[0];
+}
+
 function sharedDependenciesFor(plan, repo) {
     const node = plan.selected.find((item) => item.repo === repo);
     if (!plan.cohort?.dependency || plan.cohort.companions?.includes(repo) || !node) return [];
@@ -175,6 +195,8 @@ function sharedDependenciesFor(plan, repo) {
 }
 
 module.exports = {
+    primaryDependency,
+    sourceDependency,
     sharedDependenciesFor,
     dependencyTargets,
     validateDependencyTargets,

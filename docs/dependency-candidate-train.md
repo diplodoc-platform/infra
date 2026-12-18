@@ -66,6 +66,25 @@ publishes at most one CLI PR, for the first successful attempt, after the
 publisher independently rechecks that group's exact sources and payload.
 Explicit cohorts and legacy waves still prepare one candidate.
 
+### Optional batching
+
+After deploying a compatible verifier, set `DEPENDENCY_TRAIN_BATCH_SIZE` on infra
+or at organization level. Start with `2` and a dry-run. Unset or `1` keeps
+the single-group selector. The maximum is `3`. Other values fail validation.
+
+An untargeted automatic first wave keeps the highest-ranked group (or the
+exact Refresh result) and adds only complete low/medium direct updates.
+Refresh still prepares one group. Reconciled, linked, transitive and higher-risk
+updates run separately. Groups sharing a repository, unchanged consumer or
+affected build input outside CLI cannot share a batch. Explicit PR lists,
+targets, later waves and individual fallback attempts stay separate.
+
+One schema-2 plan with `cohort.batch: true` binds all exact targets in
+`dependency` and `dependency.related`. One candidate covers every source.
+The publisher repeats selection and checks every SHA. Existing approval and
+merge gates use the highest risk across all sources. Holding a batch pauses
+each exact target. Sequential merges across repositories are not atomic.
+
 Lock-only updates can also target a transitive package. Morning groups native
 Dependabot PRs that update one package to one stable version across existing,
 reachable lock paths. It checks every parent range and npm archive identity.
