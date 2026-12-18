@@ -226,6 +226,124 @@ test('Refresh retries a failed comparison only after successful builds on the sa
     assert.equal((await select(api, high)).group, null);
 });
 
+function stalePreparedProfile() {
+    const api = apiFixture();
+    const dependency = {name: 'postcss', version: '1.1.0'};
+    const pr = api.addPull('alpha', 1, {
+        dependency: dependency.name,
+        prepared: preparedBranch(dependency),
+        stale: true,
+    });
+    const source = {repo: 'alpha', sha: pr.head.sha, profile: 'document-transform'};
+    const evidence = mismatchEvidence(source, sha('a'));
+    const request = mismatchRequest(source, evidence, api.request);
+    const step = (name, conclusion = 'success') => ({name, status: 'completed', conclusion});
+    const jobs = [evidence.prepare, ...evidence.producers, evidence.check].map((job) => ({
+        ...job,
+        run_id: 42,
+        run_attempt: 2,
+        status: 'completed',
+        conclusion: 'success',
+    }));
+    Object.assign(jobs[2], {
+        conclusion: 'failure',
+        steps: [
+            step('Run standalone candidate checks'),
+            step('Build candidate testpack dependency graph'),
+            step('Run changed package tests in metapackage context', 'failure'),
+        ],
+    });
+    Object.assign(jobs[3], {
+        id: 123,
+        conclusion: 'failure',
+        steps: [step('Require complete builds', 'failure')],
+    });
+    api.request = async (route) =>
+        route.endsWith('/attempts/2/jobs?per_page=100&page=1') ? {jobs} : request(route);
+    const fetchChecks = api.evidence.fetchCheckRuns;
+    api.evidence.fetchCheckRuns = async (...args) => {
+        const checks = await fetchChecks(...args);
+        checks.check_runs.push(evidence.check);
+        return checks;
+    };
+    const plan = (refresh = true) =>
+        select(
+            api,
+            {...env, DEPENDENCY_TRAIN_MAX_RISK: 'high'},
+            {
+                refresh,
+                prepareMissing: refresh,
+                includeCurrent: true,
+            },
+        );
+    return {api, pr, jobs, plan, evidence, dependency};
+}
+
+test('Refresh rebases an existing prepared lock update after a workspace test failure without accepting the old check', async () => {
+    const {api, pr, plan, dependency} = stalePreparedProfile();
+    const current = api.graph.find(({repo}) => repo === 'alpha').sha;
+    const result = await plan();
+    assert.deepEqual(result.group?.dependency, dependency, JSON.stringify(result.excluded));
+    assert.equal(result.group.sources.length, 1);
+    const [item] = result.group.sources;
+    assert.equal(item.prepared, true);
+    assert.equal(item.sha, pr.head.sha);
+    assert.equal(item.refreshTo, current);
+    assert.deepEqual((await plan(false)).selected, []);
+    pr.base.sha = current;
+    assert.equal((await plan()).group, null);
+    assert.deepEqual((await plan(false)).selected, []);
+});
+
+test('Refresh rejects unrelated failures, incomplete job evidence and unverified prepared sources', async () => {
+    for (const mutate of [
+        ({jobs}) => {
+            jobs[1].conclusion = 'failure';
+        },
+        ({jobs}) => {
+            jobs[2].steps[2].name = 'Run standalone candidate checks';
+        },
+        ({jobs}) => {
+            jobs[2].steps[0].conclusion = 'failure';
+        },
+        ({jobs}) => {
+            jobs[2].steps.pop();
+        },
+        ({jobs}) => {
+            jobs[2].run_attempt++;
+        },
+        ({jobs}) => {
+            jobs[2].head_sha = sha('e');
+        },
+        ({jobs}) => {
+            jobs[3].id++;
+        },
+        ({jobs}) => {
+            jobs[3].steps = [];
+        },
+        ({jobs}) => {
+            jobs.push(jobs[2]);
+        },
+        ({pr}) => {
+            pr.rebaseable = false;
+        },
+        ({pr}) => {
+            pr.head.ref = preparedBranch({name: 'postcss', version: '1.2.0'});
+        },
+        ({api, pr, dependency}) => api.hold(pr, dependency),
+        ({api}) => {
+            api.evidence.fetchRequiredChecks = async () => [{context: 'Other', appId: 15368}];
+        },
+        ({evidence}) => {
+            evidence.check.app.id = 42;
+        },
+    ]) {
+        const fixture = stalePreparedProfile();
+        mutate(fixture);
+        assert.equal((await fixture.plan()).group, null, String(mutate));
+    }
+});
+
 test('a proved baseline mismatch makes a stale source eligible only for Refresh', async () => {
     const api = apiFixture();
     const pr = api.addPull('alpha', 1, {stale: true, dependency: 'postcss'});
