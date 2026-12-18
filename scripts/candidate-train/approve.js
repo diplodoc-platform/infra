@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const {appendFileSync} = require('node:fs');
 const {OWNER, SHA, github, pages, fileAt} = require('./common');
-const {BOT, isPreparedSource} = require('./prepare-policy');
+const {BOT, isPreparedSource, assertTransitiveSource} = require('./prepare-policy');
 const {
     automaticMergeAllowed,
     assertApprovalScope,
@@ -79,7 +79,7 @@ async function reviewTarget(item, plan, request, token, evidence, automatic = fa
     const reconcile = pr.user?.login === APP_RECONCILE_AUTHOR && reconciliationSeed(pr);
     const alignment = plan.cohort?.companions?.includes(item.repo);
     const prepared = isPreparedSource(pr);
-    if (transitiveGroup(plan)) assert.equal(pr.user?.login, 'dependabot[bot]');
+    if (transitiveGroup(plan)) await assertTransitiveSource(pr, plan.cohort.dependency, request);
     else if (alignment) assert.ok(prepared, 'Unexpected alignment PR author');
     const reviewer = reviewerFor(pr);
     assert.equal(pr.head.repo?.full_name, `${OWNER}/${item.repo}`);

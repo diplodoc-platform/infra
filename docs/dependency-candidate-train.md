@@ -668,6 +668,23 @@ Morning or refreshes its stale sources. Otherwise Refresh can complete **one**
 group seeded by a real Dependabot PR. Before running npm, it checks the pinned
 baseline, the declared ranges, and open PRs in every missing repository. It
 generates changes for that group only and preserves unrelated lock entries.
+When a stale single-commit Dependabot PR has a confirmed merge conflict,
+Refresh can use its target to prepare a replacement on current master. Only a
+change to the root `package-lock.json` qualifies. Refresh checks the author and
+parent of the exact commit. It never writes to the original branch or accepts its
+CI as proof. The new bot PR needs its own checks and matching archive integrity.
+
+Direct updates must still satisfy the current manifest. For a transitive
+update, only a single reachable leaf at the root of node_modules can be
+rebuilt. Refresh resolves it independently from npm and checks every parent
+range. An older parent PR can remain open if its upgrade requires the leaf to
+advance and accepts this target. It is not part of the replacement. Nested
+copies, new paths, incompatible parents and ambiguous updates remain blocked.
+
+The Refresh artifact lists individual pilot reasons with the affected package
+and versions. The no-selection summary counts each PR once, prioritizing
+ignored versions and major changes over added or removed lock paths.
+
 An older lock-only Dependabot PR can be superseded by a newer compatible target
 in the same major when every other entry it changed already matches master.
 Refresh proves this during planning and repeats the proof before publication.

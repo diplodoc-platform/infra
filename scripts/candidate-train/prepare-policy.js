@@ -14,6 +14,7 @@ const {
 const {OWNER} = require('./common');
 const {satisfiesStable} = require('./peer-range');
 const {filterEntriesForRepo} = require('../generate-dependency-policy');
+const {transitiveInput, reachable, parentEdges} = require('./transitive');
 
 const BOT = 'diplodoc-bot';
 const BRANCH_PREFIX = 'codex/dependency-group-';
@@ -35,12 +36,74 @@ function isPreparedSource(pr) {
     );
 }
 
+// The immutable bot commit binds the transitive update to its original PR.
+async function assertTransitiveSource(pr, target, request) {
+    if (pr.user.login === 'dependabot[bot]') return;
+    assert.ok(isPreparedSource(pr));
+    assert.equal(pr.head.ref, preparedBranch(target));
+    const prefix = `/repos/${OWNER}/${pr.base.repo.name}`;
+    const head = await request(`${prefix}/commits/${pr.head.sha}`);
+    assert.equal(head.sha, pr.head.sha);
+    assert.equal(head.author?.login, BOT);
+    assert.deepEqual(
+        head.parents.map(({sha}) => sha),
+        [pr.base.sha],
+    );
+    const seed = /\n\nReplaces-Dependabot: #([1-9]\d*) ([a-f0-9]{40})$/.exec(head.commit.message);
+    assert.ok(seed, 'Missing transitive replacement evidence');
+    const original = await request(`${prefix}/pulls/${seed[1]}`);
+    assert.equal(original.user.login, 'dependabot[bot]');
+    assert.equal(original.head.repo.full_name, pr.head.repo.full_name);
+    assert.ok(original.head.ref.startsWith('dependabot/npm_and_yarn/'));
+    assert.equal(original.base.ref, 'master');
+    assert.equal(original.head.sha, seed[2], 'Transitive source changed');
+}
+
 function lockedVersion(lock, name) {
     return lock.packages?.[`node_modules/${name}`]?.version;
 }
 
+function assertLeaf(entry) {
+    const allowed = new Set([
+        'version',
+        'resolved',
+        'integrity',
+        'license',
+        'bin',
+        'engines',
+        'funding',
+        'dev',
+    ]);
+    assert.ok(
+        Object.keys(entry).every((key) => allowed.has(key)),
+        'Expected a simple transitive leaf',
+    );
+}
+
 function preparation(manifest, lock, {name, version}, allowPin = false) {
     const sections = SECTIONS.filter((section) => Object.hasOwn(manifest[section] || {}, name));
+    if (!sections.length) {
+        // Only a hoisted leaf with unchanged resolution can be regenerated independently.
+        const key = `node_modules/${name}`;
+        const old = lock.packages[key];
+        assert.ok(
+            registryIdentity(name, old) && reachable(lock).has(key),
+            'Missing transitive provider',
+        );
+        assert.ok(
+            satisfiesStable(version, `>${old.version}`) &&
+                version.split('.')[0] === old.version.split('.')[0],
+            'Expected a non-major transitive upgrade',
+        );
+        assert.ok(
+            parentEdges(lock)
+                .get(key)
+                ?.every(({range}) => satisfiesStable(version, range)),
+            'Transitive upgrade outside a parent range',
+        );
+        assertLeaf(old);
+        return {section: null, manifest};
+    }
     const installed = sections.filter((section) => section !== 'peerDependencies');
     assert.equal(installed.length, 1, 'Expected one installed direct dependency declaration');
     const [section] = installed;
@@ -131,11 +194,11 @@ function validateRequiredChildren(manifest, before, after, primary, extra) {
 }
 
 // The privileged job independently verifies the range changes in the secretless npm artifact.
-async function verifyRegistryChanges(before, after, target, request = fetch) {
+async function verifyRegistryChanges(before, after, target, request = fetch, verifySingle = false) {
     const changed = Object.keys(after.packages).filter(
         (key) => key && !isDeepStrictEqual(before.packages[key], after.packages[key]),
     );
-    if (changed.length < 2) return [];
+    if (changed.length < 2 && !verifySingle) return [];
     assert.ok(changed.length <= MAX_EXTRA_DEPENDENCIES + 1);
     for (const key of changed) {
         const name = packageName(key);
@@ -152,6 +215,14 @@ async function verifyRegistryChanges(before, after, target, request = fetch) {
         assert.equal(metadata.version, entry.version);
         assert.equal(metadata.dist.integrity, entry.integrity);
         assert.equal(metadata.dist.tarball, entry.resolved);
+        if (verifySingle && name === target.name && !declares(before.packages[''], name)) {
+            for (const field of ['bin', 'engines', 'license', 'funding'])
+                assert.deepEqual(
+                    entry[field],
+                    metadata[field],
+                    `Unverified leaf metadata: ${field}`,
+                );
+        }
         for (const section of ['dependencies', 'optionalDependencies', 'peerDependencies'])
             assert.deepEqual(
                 entry[section] || {},
@@ -169,7 +240,7 @@ function validatePreparedLock(manifest, before, after, target, updated = manifes
     const {packages: current, ...lock} = before;
     const {packages: next, ...updatedLock} = after;
     assert.deepEqual(updatedLock, lock, 'Lockfile metadata changed');
-    const {'': root, [key]: _oldEntry, ...unchanged} = current;
+    const {'': root, [key]: oldEntry, ...unchanged} = current;
     const {'': nextRoot, [key]: entry, ...remaining} = next;
     const expectedRoot =
         updated === manifest
@@ -187,6 +258,12 @@ function validatePreparedLock(manifest, before, after, target, updated = manifes
     const extra = Object.keys(remaining).filter(
         (path) => !isDeepStrictEqual(remaining[path], unchanged[path]),
     );
+    if (section === null) {
+        assert.equal(extra.length, 0, 'Only the root transitive provider may change');
+        assertLeaf(entry);
+        assert.equal(entry.dev, oldEntry.dev, 'Transitive dev flag changed');
+        assert.deepEqual(transitiveInput(manifest, updated, before, after), target);
+    }
     if (extra.length || entry?.dependencies) {
         if (extra.length)
             assert.equal(updated, manifest, 'Unexpected transitive changes with a pin update');
@@ -221,6 +298,7 @@ function touchesInput(before, after, oldLock, newLock, name) {
 
 module.exports = {
     BOT,
+    assertTransitiveSource,
     preparedBranch,
     isPreparedSource,
     lockedVersion,

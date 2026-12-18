@@ -66,6 +66,13 @@ function validateProposal(
         'Unexpected prepared manifest',
     );
     validatePreparedLock(manifest, oldLock, newLock, group.dependency, updated);
+    const recovery = group.replacements?.find((item) => item.repo === repo && item.baseSha);
+    if (recovery)
+        assert.equal(
+            newLock.packages[`node_modules/${group.dependency.name}`].integrity,
+            recovery.integrity,
+            'Rebuilt archive differs from the original Dependabot target',
+        );
     // Use the same review rules that Morning applies to the actual source PR.
     return assess(
         {
@@ -105,7 +112,8 @@ async function canonicalInputs(item, request) {
 
 function generateLock(manifestText, lockText, dependency, run = execFileSync) {
     const manifest = JSON.parse(manifestText);
-    const {section} = preparation(manifest, JSON.parse(lockText), dependency);
+    const original = JSON.parse(lockText);
+    const {section} = preparation(manifest, original, dependency);
     const flags = {
         dependencies: '--save-prod',
         devDependencies: '--save-dev',
@@ -115,6 +123,16 @@ function generateLock(manifestText, lockText, dependency, run = execFileSync) {
     const manifestPath = path.join(directory, 'package.json');
 
     try {
+        if (section === null) {
+            // Resolve the exact leaf from npm, never copy metadata from the conflicted PR.
+            fs.writeFileSync(manifestPath, '{"private":true}');
+            npm(directory, ['--save-exact', `${dependency.name}@${dependency.version}`], run);
+            const key = `node_modules/${dependency.name}`;
+            const leaf = read(path.join(directory, 'package-lock.json')).packages[key];
+            if (original.packages[key].dev) leaf.dev = true;
+            original.packages[key] = leaf;
+            return original;
+        }
         fs.writeFileSync(manifestPath, manifestText);
         fs.writeFileSync(path.join(directory, 'package-lock.json'), lockText);
         npm(

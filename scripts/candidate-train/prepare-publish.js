@@ -39,7 +39,12 @@ async function publishLock(
         readSource,
         request,
         pinSeed,
-        {baseSha: item.baseSha, dependency, retarget: Boolean(replacements)},
+        {
+            baseSha: item.baseSha,
+            dependency,
+            retarget: replacements?.some((item) => !item.baseSha),
+            recovery: previous?.baseSha ? previous : undefined,
+        },
     );
     if (previous) {
         const original = competing.find(({number}) => number === previous.number);
@@ -202,7 +207,14 @@ async function publishPreparation(plan, locks, env, request = github, hooks = {}
         if (needsDeepProfile({risk: assessment.maxRisk, profile: assessment.verificationProfile})) {
             assertPreparedDeepCI(item.repo, workflowTree);
         }
-        const children = await verifyRegistryChanges(original, item.lock, group.dependency);
+        const recovery = group.replacements?.some((r) => r.repo === item.repo && r.baseSha);
+        const children = await verifyRegistryChanges(
+            original,
+            item.lock,
+            group.dependency,
+            fetch,
+            recovery,
+        );
         for (const name of children) additional.add(name);
         assert.ok(
             additional.size <= MAX_EXTRA_DEPENDENCIES,

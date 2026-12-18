@@ -5,7 +5,7 @@ const {declares, dependencyTargets, linkedFamily, validateDependencyTargets} = r
 const {groupRisk, riskWeight} = require('./risk');
 const {transitiveInput} = require('./transitive');
 
-/** Only the native lock-only discovery path may infer a transitive target. */
+/** Only validated lock-only updates may provide a transitive target. */
 function changedInput(before, after, oldLock, newLock, linked = false, allowTransitive = false) {
     const names = new Set();
     for (const section of [

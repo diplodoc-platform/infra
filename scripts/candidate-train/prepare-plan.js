@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const {isDeepStrictEqual} = require('node:util');
 const {lookup} = require('./peer-policy');
+const {parentEdges} = require('./transitive');
 const {OWNER, SHA, pages, fileAt, SECTIONS} = require('./common');
 const {
     preparedBranch,
@@ -12,7 +13,7 @@ const {
     touchesInput,
 } = require('./prepare-policy');
 const {declares} = require('./cohort');
-const {matchingHold} = require('./holds');
+const {matchingHold, readSourceHold, assertNotHeld} = require('./holds');
 const {satisfiesStable} = require('./peer-range');
 
 // A stale lock-only PR can suggest the dependency, never the contents of its replacement.
@@ -84,6 +85,25 @@ function retargetGroup(group, {graph, baselines, sources, inputs, holds, target,
     };
 }
 
+// Rank with the old PRs to require a complete group, then remove all of
+// their heads from the sources that Refresh can rebase or send to Morning.
+function recoverConflicts(group, conflicts) {
+    const requests = [];
+    const replacements = [];
+    for (const request of group.requests) {
+        const {repo, number} = request;
+        const seed = conflicts.find((item) => item.repo === repo && item.number === number);
+        if (!seed) requests.push(request);
+        else {
+            const {sha, baseSha, integrity} = seed;
+            replacements.push({repo, number, sha, baseSha, integrity});
+        }
+    }
+    if (!replacements.length) return;
+    const missing = [...(group.missing || []), ...replacements.map(({repo}) => repo)].sort();
+    return {...group, requests, replacements, missing};
+}
+
 async function readInputs(readSource, repo, base, head) {
     return Promise.all([
         readSource(repo, base, 'package.json'),
@@ -93,7 +113,12 @@ async function readInputs(readSource, repo, base, head) {
     ]).then((files) => files.map(JSON.parse));
 }
 
-function supersededLockUpdate([before, after, oldLock, newLock], currentLock, {name, version}) {
+function supersededLockUpdate(
+    [before, after, oldLock, newLock],
+    currentLock,
+    {name, version},
+    includeEqual = false,
+) {
     const previous = lockedVersion(oldLock, name);
     const offered = lockedVersion(newLock, name);
     if (
@@ -101,7 +126,14 @@ function supersededLockUpdate([before, after, oldLock, newLock], currentLock, {n
         !offered ||
         offered.split('.')[0] !== version.split('.')[0] ||
         !satisfiesStable(previous, `<${offered}`) ||
-        !satisfiesStable(offered, `<${version}`) ||
+        !(
+            satisfiesStable(offered, `<${version}`) ||
+            (includeEqual &&
+                offered === version &&
+                newLock.packages[`node_modules/${name}`].integrity &&
+                newLock.packages[`node_modules/${name}`].integrity ===
+                    currentLock.packages[`node_modules/${name}`]?.integrity)
+        ) ||
         !isDeepStrictEqual(before, after)
     )
         return false;
@@ -148,6 +180,35 @@ function requiredByOtherTool([before, after, oldLock, newLock], {name, version})
     });
 }
 
+// An older parent update may also move the leaf. It remains a separate PR:
+// no code, approvals or closure are inherited from it.
+function compatibleParentUpdate([before, after, oldLock, newLock], {name, version}) {
+    if (declares(before, name) || !isDeepStrictEqual(before, after)) return false;
+    const offered = lockedVersion(newLock, name);
+    if (!satisfiesStable(offered, `<${version}`) || offered.split('.')[0] !== version.split('.')[0])
+        return false;
+    if (!satisfiesStable(offered, `>${lockedVersion(oldLock, name)}`)) return false;
+    const edges = parentEdges(newLock).get(`node_modules/${name}`);
+    if (
+        !edges?.every(
+            ({range}) => satisfiesStable(version, range) && satisfiesStable(offered, range),
+        )
+    )
+        return false;
+    return edges.some(({parent: key}) => {
+        const old = oldLock.packages[key];
+        const entry = newLock.packages[key];
+        const range = entry.dependencies?.[name];
+        return (
+            old &&
+            range &&
+            old.dependencies?.[name] &&
+            satisfiesStable(entry.version, `>${old.version}`) &&
+            !satisfiesStable(lockedVersion(oldLock, name), range)
+        );
+    });
+}
+
 async function assertNoCompetingPull(repo, name, pulls, readSource, request, pinSeed, proposed) {
     for (const pr of pulls) {
         if (
@@ -182,6 +243,25 @@ async function assertNoCompetingPull(repo, name, pulls, readSource, request, pin
                     ['package.json', 'package-lock.json'].includes(filename),
             )
         ) {
+            const recovery = proposed.recovery;
+            if (recovery && files.length === 1 && files[0].filename === 'package-lock.json') {
+                if (pr.number === recovery.number) {
+                    assert.equal(pr.base.sha, recovery.baseSha, 'Conflict base advanced');
+                    assert.ok(pr.head.ref.startsWith('dependabot/npm_and_yarn/'));
+                    assert.equal(pr.head.sha, recovery.sha, 'Conflict source advanced');
+                    assert.equal(mergeBase, recovery.baseSha, 'Conflict base changed');
+                    assert.equal(pr.draft, false);
+                    const hold = await readSourceHold(repo, pr, request);
+                    if (hold) assertNotHeld(proposed.dependency, [hold]);
+                    assert.equal(lockedVersion(values[3], name), proposed.dependency.version);
+                    continue;
+                }
+                if (
+                    pr.head.ref.startsWith('dependabot/npm_and_yarn/') &&
+                    compatibleParentUpdate(values, proposed.dependency)
+                )
+                    continue;
+            }
             if (
                 proposed.retarget &&
                 pr.head.ref.startsWith('dependabot/npm_and_yarn/') &&
@@ -218,6 +298,14 @@ async function findPreparation(groups, graph, masters, pulls, readSource, reques
                     `${repo}: update metapackage submodule first`,
                 );
                 const lock = JSON.parse(await readSource(repo, node.sha, 'package-lock.json'));
+                const recovered = group.replacements?.some(
+                    (item) => item.repo === repo && item.baseSha,
+                );
+                assert.ok(
+                    declares(node.manifest, group.dependency.name) ||
+                        (recovered && group.transitive),
+                    'Transitive recovery requires a proven conflict',
+                );
                 const {manifest} = preparation(
                     node.manifest,
                     lock,
@@ -246,7 +334,14 @@ async function findPreparation(groups, graph, masters, pulls, readSource, reques
                     readSource,
                     request,
                     group.pinSeed,
-                    {baseSha, dependency: group.dependency, retarget: Boolean(group.replacements)},
+                    {
+                        baseSha,
+                        dependency: group.dependency,
+                        retarget: group.replacements?.some((item) => !item.baseSha),
+                        recovery: group.replacements?.find(
+                            (item) => item.repo === repo && item.baseSha,
+                        ),
+                    },
                 );
             }
             return {group: {...group, missing}, blocked};
@@ -292,7 +387,7 @@ async function closeReplacedPull(item, dependency, request) {
     const merged = JSON.parse(await read(item.repo, item.commit, 'package-lock.json'));
     if (
         lockedVersion(merged, dependency.name) !== dependency.version ||
-        !supersededLockUpdate(values, merged, dependency) ||
+        !supersededLockUpdate(values, merged, dependency, true) ||
         !unchanged(await request(route))
     )
         return;
@@ -306,4 +401,10 @@ async function closeReplacedPull(item, dependency, request) {
     });
 }
 
-module.exports = {findPreparation, assertNoCompetingPull, retargetGroup, closeReplacedPull};
+module.exports = {
+    findPreparation,
+    assertNoCompetingPull,
+    retargetGroup,
+    recoverConflicts,
+    closeReplacedPull,
+};

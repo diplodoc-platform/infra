@@ -4,12 +4,16 @@ const path = require('node:path');
 const {mock} = require('node:test');
 const {apiFixture} = require('../helpers/candidate-api');
 const {mismatchEvidence, mismatchRequest} = require('./candidate-deep-profile.test');
-const {planTrain} = require('../../scripts/candidate-train/plan');
+const {generateLock, validateProposal} = require('../../scripts/candidate-train/prepare-lock');
+const {planTrain, assess} = require('../../scripts/candidate-train/plan');
 const {
     assertNoCompetingPull,
     closeReplacedPull,
 } = require('../../scripts/candidate-train/prepare-plan');
-const {preparedBranch} = require('../../scripts/candidate-train/prepare-policy');
+const {
+    preparedBranch,
+    verifyRegistryChanges,
+} = require('../../scripts/candidate-train/prepare-policy');
 const {
     applyRefresh,
     closeObsoleteSources,
@@ -1085,6 +1089,304 @@ test('Morning resumes from the bot replacement alone and keeps the higher consum
     );
     api.evidence.fetchCheckRuns = async () => ({check_runs: []});
     await assert.rejects(resume(), /no longer eligible/);
+});
+
+function conflictingLock(transitive = false) {
+    const api = apiFixture();
+    const repo = 'alpha';
+    const name = transitive ? 'baseline-browser-mapping' : '@types/example';
+    const target = {name, version: '1.1.0'};
+    const pr = api.addPull(repo, 7, {stale: true, rebaseable: false, dependency: name});
+    pr.mergeable = false;
+    pr.labels = [];
+    const commit = {
+        sha: pr.head.sha,
+        parents: [{sha: pr.base.sha}],
+        author: {login: 'dependabot[bot]'},
+    };
+    const node = api.graph.find((n) => n.repo === repo);
+    const manifest = {
+        ...node.manifest,
+        devDependencies: transitive ? {parent: '^1.0.0'} : {[name]: '^1.0.0'},
+    };
+    const key = 'node_modules/' + name;
+    function install(sha, version, dev = true, range = '^1.0.0', parent = '1.0.0') {
+        const lock = {
+            lockfileVersion: 3,
+            packages: {
+                '': manifest,
+                ...(transitive
+                    ? {'node_modules/parent': {version: parent, dependencies: {[name]: range}}}
+                    : {}),
+                [key]: {
+                    version,
+                    ...(dev ? {dev} : {}),
+                    resolved: `https://registry.npmjs.org/${name}/-/${name.split('/').at(-1)}-${version}.tgz`,
+                    integrity: `sha512-${Buffer.alloc(64, 1).toString('base64')}`,
+                },
+            },
+        };
+        api.addFiles(repo, sha, {'package.json': manifest, 'package-lock.json': lock});
+        return lock;
+    }
+    const original = install(pr.base.sha, '1.0.0', false);
+    const proposed = install(pr.head.sha, target.version, false);
+    install(node.sha, '1.0.0');
+    const request = api.request;
+    api.request = async (route) =>
+        route.endsWith('/commits/' + pr.head.sha) ? commit : request(route);
+    const variables = {...env, DEPENDENCY_TRAIN_MAX_RISK: 'high'};
+    const run = (options = {}) => select(api, variables, {prepareMissing: true, ...options});
+    return {api, pr, node, commit, run, variables, target, install, original, proposed, manifest};
+}
+
+test('rebuilds a conflicting lock-only source on current master without trusting its head or CI', async () => {
+    const {api, pr, node, run, target} = conflictingLock();
+    const {group} = await run();
+    assert.deepEqual(group.dependency, target);
+    assert.deepEqual(group.sources, []);
+    assert.deepEqual(group.missing, [{repo: 'alpha', baseSha: node.sha}]);
+    assert.deepEqual(group.replacements, [
+        {
+            repo: 'alpha',
+            number: 7,
+            sha: pr.head.sha,
+            baseSha: pr.base.sha,
+            integrity: `sha512-${Buffer.alloc(64, 1).toString('base64')}`,
+        },
+    ]);
+    assert.deepEqual(api.checkCalls, []);
+    assert.equal((await run({prepareMissing: false})).group, null);
+    assert.equal((await run({target: target.name + '@1.2.0'})).group, null);
+    api.hold(pr, target);
+    assert.equal((await run()).group, null);
+});
+
+test('rejects unknown conflict status, changed author, wrong parent, manifest edits and unrelated lock edits', async () => {
+    for (const mutate of [
+        (f) => {
+            f.pr.mergeable = null;
+        },
+        (f) => {
+            f.pr.rebaseable = null;
+        },
+        (f) => {
+            f.pr.commits = 2;
+        },
+        (f) => {
+            f.commit.author.login = 'other';
+        },
+        (f) => {
+            f.commit.parents[0].sha = sha('c');
+        },
+        (f) => {
+            f.pr.head.repo.full_name = 'other/alpha';
+        },
+        (f) => {
+            f.pr.draft = true;
+        },
+        (f) => {
+            f.api.addFiles('alpha', f.pr.head.sha, {
+                'package.json': {...f.manifest, devDependencies: {'@types/example': '^1.1.0'}},
+                'package-lock.json': f.proposed,
+            });
+        },
+        (f) => {
+            f.proposed.packages['node_modules/extra'] = {version: '1.0.0'};
+            f.api.addFiles('alpha', f.pr.head.sha, {
+                'package.json': f.manifest,
+                'package-lock.json': f.proposed,
+            });
+        },
+    ]) {
+        const f = conflictingLock();
+        mutate(f);
+        assert.equal((await f.run()).group, null, String(mutate));
+    }
+});
+
+test('a recovered transitive leaf requires a compatible current parent and fresh exact CI', async () => {
+    const {api, node, run, target, install, variables, pr} = conflictingLock(true);
+    install(node.sha, '1.0.0', true, '~1.0.0');
+    const blocked = await run();
+    assert.equal(blocked.group, null);
+    assert.match(blocked.preparationBlocked[0].reason, /outside a parent range/);
+    install(node.sha, '1.0.0');
+    const group = (await run()).group;
+    assert.deepEqual(group.dependency, target);
+    assert.deepEqual(group.sources, []);
+    const replacement = api.addPull('alpha', 10, {prepared: preparedBranch(target)});
+    install(node.sha, '1.0.0');
+    install(replacement.head.sha, target.version);
+    const request = api.request;
+    const commit = {
+        sha: replacement.head.sha,
+        author: {login: 'diplodoc-bot'},
+        parents: [{sha: node.sha}],
+        commit: {message: `update\n\nReplaces-Dependabot: #7 ${pr.head.sha}`},
+    };
+    api.request = async (route) =>
+        route.endsWith('/commits/' + replacement.head.sha) ? commit : request(route);
+    const resume = () => select(api, variables, {refresh: false});
+    const result = await resume();
+    assert.deepEqual(result.cohort.companions, ['alpha']);
+    assert.deepEqual(
+        result.selected.map((item) => item.sha),
+        [replacement.head.sha],
+    );
+    commit.commit.message = 'update';
+    await assert.rejects(resume(), /Missing transitive replacement/);
+    api.evidence.fetchCheckRuns = async () => ({check_runs: []});
+    assert.deepEqual((await resume()).selected, []);
+});
+
+test('a conflicting older parent PR can coexist only when it needs and accepts the isolated leaf upgrade', async () => {
+    const {api, run, node, install} = conflictingLock(true);
+    const parent = api.addPull('alpha', 8, {stale: true, rebaseable: false});
+    parent.mergeable = false;
+    install(parent.base.sha, '1.0.0', false);
+    install(node.sha, '1.0.0');
+    install(parent.head.sha, '1.0.5', false, '^1.0.4', '1.0.1');
+    assert.deepEqual(
+        (await run()).group.replacements.map((x) => x.number),
+        [7],
+    );
+    install(parent.head.sha, '1.0.5', false, '~1.0.4', '1.0.1');
+    assert.equal((await run()).group, null);
+    install(parent.head.sha, '1.1.0', false, '^1.0.4', '1.0.1');
+    assert.equal((await run()).group, null);
+});
+
+test('pilot reasons distinguish manifest majors, nested majors and lock path changes', () => {
+    const {pr, original, proposed, manifest} = conflictingLock();
+    const assessReason = (lock, reason) => {
+        assert.throws(
+            () =>
+                assess(
+                    pr,
+                    [{filename: 'package-lock.json', status: 'modified'}],
+                    manifest,
+                    manifest,
+                    original,
+                    lock,
+                    [],
+                    {maxRisk: 'critical'},
+                ),
+            reason,
+        );
+    };
+    const dep = 'node_modules/@types/example';
+    const extra = 'node_modules/tool/node_modules/helper';
+    proposed.packages[extra] = {version: '1.0.0'};
+    assessReason(proposed, /added helper/);
+    original.packages[extra] = {version: '0.3.0'};
+    assessReason(proposed, /transitive major helper/);
+    proposed.packages[dep].version = '2.0.0';
+    assessReason(proposed, /direct major @types\/example/);
+    proposed.packages[dep].version = '1.1.0';
+    delete proposed.packages[extra];
+    assessReason(proposed, /removed helper/);
+});
+
+test('generates one leaf from npm with master flags and verifies the exact Dependabot archive', async () => {
+    const {target, manifest, run, install, node} = conflictingLock(true);
+    const {group} = await run();
+    const current = install(node.sha, '1.0.0');
+    const key = 'node_modules/' + target.name;
+    const leaf = {
+        ...current.packages[key],
+        version: '1.1.0',
+        resolved: current.packages[key].resolved.replace('1.0.0', '1.1.0'),
+    };
+    delete leaf.dev;
+    const lock = generateLock(
+        JSON.stringify(manifest),
+        JSON.stringify(current),
+        target,
+        (_bin, args, {cwd}) => {
+            assert.ok(args.includes('--ignore-scripts'));
+            assert.equal(args.at(-1), target.name + '@' + target.version);
+            assert.deepEqual(JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'))), {
+                private: true,
+            });
+            fs.writeFileSync(
+                path.join(cwd, 'package-lock.json'),
+                JSON.stringify({packages: {[key]: leaf}}),
+            );
+        },
+    );
+    const check = () =>
+        validateProposal(group.missing[0], group, manifest, current, lock, [], 'high');
+    assert.equal(check().maxRisk, 'medium');
+    assert.deepEqual(lock, {
+        ...current,
+        packages: {...current.packages, [key]: {...leaf, dev: true}},
+    });
+    const metadata = {
+        name: target.name,
+        version: target.version,
+        dist: {integrity: leaf.integrity, tarball: leaf.resolved},
+    };
+    const verify = () =>
+        verifyRegistryChanges(
+            current,
+            lock,
+            target,
+            async () => ({ok: true, json: async () => metadata}),
+            true,
+        );
+    await verify();
+    metadata.dependencies = {surprise: '1.0.0'};
+    await assert.rejects(verify(), /unverified registry ranges/);
+    lock.packages[key].integrity = 'sha512-' + Buffer.alloc(64, 2).toString('base64');
+    assert.throws(check, /Rebuilt archive differs/);
+    lock.packages[key].integrity = leaf.integrity;
+    lock.packages[key].dev = false;
+    assert.throws(check, /dev flag changed/);
+    lock.packages[key].dev = true;
+    lock.packages[key].hasInstallScript = true;
+    assert.throws(check, /simple transitive leaf/);
+});
+
+test('only closes a recovered original after its exact archive was merged', async () => {
+    const {api, pr, target, install, manifest} = conflictingLock(true);
+    const item = {repo: 'alpha', number: 10, sha: sha('c'), commit: sha('e')};
+    const merged = install(item.commit, target.version);
+    const writes = [];
+    const request = async (route, options) => {
+        if (route.endsWith('/git/commits/' + item.sha))
+            return {message: 'update\n\nReplaces-Dependabot: #7 ' + pr.head.sha};
+        if (route.endsWith('/git/commits/' + pr.head.sha)) return {parents: [{sha: pr.base.sha}]};
+        if (!options) return api.request(route);
+        writes.push(options.method);
+        return {state: 'closed', merged: false, head: {sha: pr.head.sha}};
+    };
+    merged.packages['node_modules/' + target.name].integrity =
+        'sha512-' + Buffer.alloc(64, 2).toString('base64');
+    api.addFiles('alpha', item.commit, {'package.json': manifest, 'package-lock.json': merged});
+    await closeReplacedPull(item, target, request);
+    assert.deepEqual(writes, []);
+    install(item.commit, target.version);
+    await closeReplacedPull(item, target, request);
+    assert.deepEqual(writes, ['PATCH', 'POST']);
+});
+
+test('keeps a complete group ahead of recovery and retains other consumers in the recovered group', async () => {
+    const {api, run, target} = conflictingLock();
+    api.addPull('beta', 8, {dependency: target.name, stale: true});
+    const recovered = await run();
+    assert.deepEqual(
+        recovered.group.sources.map((item) => item.repo),
+        ['beta'],
+    );
+    assert.deepEqual(
+        recovered.group.missing.map((item) => item.repo),
+        ['alpha'],
+    );
+    api.addPull('gamma', 9, {dependency: '@types/other', stale: true});
+    const complete = await run();
+    assert.equal(complete.group.dependency.name, '@types/other');
+    assert.equal(complete.group.replacements, undefined);
 });
 
 module.exports = {tests};
