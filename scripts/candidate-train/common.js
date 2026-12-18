@@ -4,7 +4,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {createHash} = require('node:crypto');
 const {buildEdges} = require('./model');
-const {MAX_COHORT_SIZE, cohortIdentity, validateCohort} = require('./cohort');
+const {
+    MAX_COHORT_SIZE,
+    cohortIdentity,
+    validateCohort,
+    dependencyTargets,
+    declares,
+} = require('./cohort');
 const {DEEP_PROFILES} = require('../dependency-verification-profiles');
 
 const OWNER = 'diplodoc-platform';
@@ -34,6 +40,33 @@ function planId(plan) {
             ...cohortIdentity(plan),
         }),
     ).slice(0, 16);
+}
+
+// An independent target owns every consumer and affected build input except CLI.
+function validateBatch(plan) {
+    const {cohort, graph, selected} = plan;
+    assert.ok(
+        selected.every(
+            ({risk, manualTestpack}) => ['low', 'medium'].includes(risk) && !manualTestpack,
+        ),
+        'Batch requires low or medium automatic sources',
+    );
+    const used = new Set();
+    for (const {name} of dependencyTargets(cohort.dependency)) {
+        const members = selected.filter((item) => declares(item.manifest, name));
+        assert.ok(members.length, 'Missing batch target sources');
+        const inputs = new Set(
+            [
+                ...graph.filter((item) => declares(item.manifest, name)),
+                ...buildOrder(graph, members),
+            ].map((item) => item.repo),
+        );
+        for (const repo of inputs) {
+            if (['cli', 'vsc'].includes(repo)) continue;
+            assert.ok(!used.has(repo), 'Overlapping batch input: ' + repo);
+            used.add(repo);
+        }
+    }
 }
 
 function validatePlan(plan) {
@@ -90,6 +123,7 @@ function validatePlan(plan) {
         assert.equal(plan.inventory, undefined);
         assert.equal(plan.waves, undefined);
         validateCohort(plan);
+        if (plan.cohort.batch) validateBatch(plan);
     } else assert.equal(plan.cohort, undefined, 'Cohorts require plan schema 2');
     if (plan.selection !== undefined || plan.inventory !== undefined || plan.waves !== undefined)
         validateWaves(plan);

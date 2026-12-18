@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const {primaryDependency, declares} = require('./cohort');
 const fs = require('node:fs');
 const {isDeepStrictEqual} = require('node:util');
 const {OWNER, SHA, github, pages, read, validatePlan} = require('./common');
@@ -75,10 +76,14 @@ async function preparationStatus(plan, request = github, currentNumber, receipt)
     if (receipt?.previousSources) {
         assert.equal(plan.cli.sha, receipt.cliSha);
         assert.equal(plan.metapackageSha, receipt.metapackageSha);
-        assert.deepEqual(plan.cohort.dependency, receipt.dependency);
+        assert.deepEqual(primaryDependency(plan), receipt.dependency);
         const primary = transitiveGroup(plan)
             ? plan.selected
-            : plan.selected.filter(({repo}) => !plan.cohort.companions?.includes(repo));
+            : plan.selected.filter(
+                  ({repo, manifest}) =>
+                      !plan.cohort.companions?.includes(repo) &&
+                      (!plan.cohort.batch || declares(manifest, receipt.dependency.name)),
+              );
         assert.deepEqual(
             sourceIdentities({selected: primary}),
             sourceIdentities({selected: receipt.sources}),
