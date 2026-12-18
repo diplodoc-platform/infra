@@ -101,7 +101,7 @@ jobs:
     if: needs.approve.outputs.automatic == 'true'
     uses: ./.github/workflows/merge-verified-train.yml
     with:
-      candidate_pr: ${{ inputs.candidate_pr }}
+      candidate_pr: ${{ fromJSON(inputs.candidate_pr) }}
       candidate_sha: ${{ inputs.candidate_sha }}
       verifier_check_id: ${{ inputs.verifier_check_id }}
       confirm_train_id: ${{ needs.approve.outputs.train-id }}
