@@ -4,6 +4,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {isDeepStrictEqual} = require('node:util');
+const {sourceDependency} = require('./cohort');
 const {OWNER, SHA, github, pages, buildOrder, write} = require('./common');
 const {fetchCheckRuns, fetchRequiredChecks, deriveChecksGreen} = require('../auto-merge');
 const {groupRisk, riskWeight} = require('./risk');
@@ -146,7 +147,8 @@ async function sourceReady(item, request, token, evidence, operator, plan) {
     const prepared =
         plan.cohort.dependency &&
         isPreparedSource(pr) &&
-        pr.head.ref === preparedBranch(plan.cohort.dependency)
+        !(plan.cohort.batch && plan.cohort.companions?.includes(item.repo)) &&
+        pr.head.ref === preparedBranch(sourceDependency(plan, item.repo))
             ? {prepared: true}
             : {};
     if (pr.merged === true) {
@@ -424,7 +426,7 @@ async function mergeTrain(
         }
         for (const row of report.sources.filter((source) => source.prepared)) {
             try {
-                await closeReplacedPull(row, plan.cohort.dependency, request);
+                await closeReplacedPull(row, sourceDependency(plan, row.repo), request);
             } catch (error) {
                 console.warn(
                     `${row.repo}#${row.number}: check superseded PR manually (${error.message})`,

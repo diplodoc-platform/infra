@@ -22,7 +22,7 @@ const {
 const {withArchives, assertDependencyDelta} = require('./build');
 const {expectedIntegrationEvidence} = require('./integration-smoke');
 const {planTrain} = require('./plan');
-const {integrationRequests, parseCohort} = require('./cohort');
+const {integrationRequests, parseCohort, dependencyTargets} = require('./cohort');
 const {runtimeArtifacts, buildReceipts} = require('./artifacts');
 const {preparationStatus} = require('./open-candidate');
 const {readRefreshReceipt} = require('./refresh-receipt');
@@ -315,9 +315,17 @@ function candidateBody(plan, runUrl) {
             'After successful verification use Preview candidates, then Merge candidates. Each source needs approval on its current head. Automatic merge and failure overrides are disabled.',
         ].join('\n');
 
+    const batch = plan.cohort?.batch
+        ? 'Batch: ' +
+          dependencyTargets(plan.cohort.dependency)
+              .map(({name, version}) => name + '@' + version)
+              .join(', ') +
+          '\n\n'
+        : '';
     return (
         `## Temporary dependency candidate — DO NOT MERGE OR RELEASE\n\n` +
         `Train: \`${plan.id}\`. CLI baseline: \`${plan.cli.sha}\`.\n\n` +
+        batch +
         `<!-- dependency-train:source-status:start -->\n` +
         plan.selected
             .map(
