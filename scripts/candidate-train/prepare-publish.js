@@ -68,7 +68,12 @@ async function publishLock(item, {dependency, pinSeed, replacements}, request, a
     );
 }
 
-async function writePreparedPull(item, {branch, title, body, previous}, request, appRequest) {
+async function writePreparedPull(
+    item,
+    {branch, title, body, previous, draft = false},
+    request,
+    appRequest,
+) {
     const prefix = `/repos/${OWNER}/${item.repo}`;
     // Never recreate deliberately closed PRs for this target.
     const existingPulls = await pages(
@@ -142,14 +147,14 @@ async function writePreparedPull(item, {branch, title, body, previous}, request,
         body: {
             head: branch,
             base: 'master',
-            draft: false,
+            draft,
             title,
             body,
         },
     });
     assert.ok(isAppPull(pr) && isPreparedSource(pr), 'Unexpected prepared App PR');
     assert.equal(pr.state, 'open');
-    assert.equal(pr.draft, false);
+    assert.equal(pr.draft, draft);
     assert.equal(pr.head.ref, branch);
     assert.equal(pr.head.sha, head);
     assert.equal(pr.head.repo?.full_name, `${OWNER}/${item.repo}`);

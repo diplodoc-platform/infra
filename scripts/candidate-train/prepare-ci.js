@@ -44,12 +44,22 @@ function assertPreparedDeepCI(repo, tree) {
     );
 }
 
-function assertAppPreparationCI(repo, tree, item) {
+function assertAppLockCI(repo, tree) {
     assert.ok(
         hasWorkflow(tree, lockWorkflowPath),
         `${repo}: distribute the reviewed App lockfile workflow first`,
     );
+}
+
+function assertAppPreparationCI(repo, tree, item) {
+    assertAppLockCI(repo, tree);
     if (needsDeepProfile(item)) assertPreparedDeepCI(repo, tree);
+}
+
+// Manual migrations always need the reviewed deep caller, even in a draft.
+function assertPeerReviewCI(repo, tree) {
+    assertAppLockCI(repo, tree);
+    assertPreparedDeepCI(repo, tree);
 }
 
 async function assertPreparedCI(repo, sha, request) {
@@ -74,6 +84,7 @@ async function assertPreparedCI(repo, sha, request) {
 module.exports = {
     assertPreparedCI,
     assertAppPreparationCI,
+    assertPeerReviewCI,
     assertPreparedDeepCI,
     hasAppReconciliationCI,
 };
