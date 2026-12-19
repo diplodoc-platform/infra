@@ -61,14 +61,16 @@ function prepareTree(directory, source) {
     git(directory, ['init', '--quiet', '--bare']);
     git(directory, ['fetch', '--quiet', '--no-tags', '--depth=2', remote, source.sha]);
     git(directory, ['fetch', '--quiet', '--no-tags', '--depth=1', remote, source.refreshTo]);
-    assert.equal(git(directory, ['rev-parse', `${source.sha}^`]), source.baseSha);
-    assertOnlyDependencyFiles(directory, source.baseSha, source.sha);
+    const patchBase = source.patchBase || source.baseSha;
+    assert.match(patchBase, SHA);
+    assert.equal(git(directory, ['rev-parse', `${source.sha}^`]), patchBase);
+    assertOnlyDependencyFiles(directory, patchBase, source.sha);
     const author = git(directory, ['show', '-s', '--format=%an%n%ae', source.sha]);
 
     const tree = git(directory, [
         'merge-tree',
         '--write-tree',
-        `--merge-base=${source.baseSha}`,
+        `--merge-base=${patchBase}`,
         source.refreshTo,
         source.sha,
     ]);
@@ -137,6 +139,11 @@ async function readSource(request, source, directCli = false) {
         assert.match(pr.node_id, /^PR_[A-Za-z0-9_-]+$/);
         const commit = await request(`${prefix}/commits/${source.sha}`);
         assert.equal(commit.sha, source.sha);
+        if (source.patchBase)
+            assert.deepEqual(
+                commit.parents.map((item) => item.sha),
+                [source.patchBase],
+            );
         assert.equal(
             commit.author?.login,
             source.prepared ? BOT : 'dependabot[bot]',
@@ -344,7 +351,9 @@ async function run(env) {
         writeRefreshReceipt(plan, sources, env);
         return;
     }
+    const collectPeers = env.DEPENDENCY_TRAIN_PEER_REVIEW_ENABLED === 'true';
     const plan = await planTrain(env, undefined, undefined, {
+        collectPeers,
         ...refreshOptions(env),
         isEmptyRebase: (source) =>
             inTemporaryDirectory((directory) => prepareTree(directory, source) === null),
@@ -363,6 +372,35 @@ async function run(env) {
             plan.group = null;
         }
     }
+    if (plan.peerSeeds?.length && !blocked && !plan.group) {
+        const {preparePeerGroup} = require('./peer-proposal');
+        const {proposal, failures} = await preparePeerGroup(
+            plan.peerSeeds,
+            plan.holds,
+            github,
+            env.DEPENDENCY_TRAIN_REFRESH_TARGET,
+        );
+        plan.peerFailures = failures;
+        for (const failure of failures)
+            summary(
+                '- Peer review: ' + failure.repo + ' / ' + failure.family + ' — ' + failure.reason,
+            );
+        if (proposal) {
+            const {repo, baseSha, sources, targets} = proposal;
+            plan.peerReview = {repo, baseSha, sources, targets};
+            write('dependency-peer-review.json', proposal);
+            summary(
+                '### Manual peer migration: ' +
+                    repo +
+                    ' — ' +
+                    targets.map((t) => t.name + '@' + t.version).join(', '),
+            );
+            summary(
+                'Lock generation and npm ci dry-run passed. Separate review only; never a train receipt.',
+            );
+            fs.appendFileSync(env.GITHUB_OUTPUT, 'peer_repo=' + repo + '\n');
+        }
+    }
     write(file, plan);
     const missing = plan.group?.missing || [];
     fs.appendFileSync(
@@ -378,8 +416,26 @@ async function run(env) {
     for (const {hold, reason} of plan.blockedGroups || []) {
         if (hold) summary(`- ${reason}`);
     }
+    for (const item of plan.excluded || []) {
+        if (item.project)
+            summary(
+                '- [' +
+                    item.repo +
+                    '#' +
+                    item.number +
+                    '](https://github.com/' +
+                    OWNER +
+                    '/' +
+                    item.repo +
+                    '/pull/' +
+                    item.number +
+                    ') — ' +
+                    item.reason,
+            );
+    }
     if (!plan.group) {
-        summary('No eligible group selected. See the plan artifact for exclusions.');
+        if (!plan.peerReview)
+            summary('No eligible group selected. See the plan artifact for exclusions.');
         const pilots = new Map();
         for (const {reason} of plan.excluded) {
             const kind =

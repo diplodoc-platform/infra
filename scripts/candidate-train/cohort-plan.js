@@ -12,6 +12,7 @@ const {requireDeepProfile} = require('./deep-profile');
 const {parseManualTestpackRuns, verifyManualTestpack} = require('./manual-testpack');
 const {MAX_EXTRA_DEPENDENCIES, reconciliationSeed} = require('./reconcile-lock');
 const {readReconciledInput} = require('./reconcile-source');
+const {agreeOnLines, transitiveVersions} = require('./lock-evolution');
 const {transitiveInput} = require('./transitive');
 const {assertTransitiveSource} = require('./prepare-policy');
 
@@ -79,6 +80,7 @@ async function planCohort(
     );
     const registry = yaml.load(fs.readFileSync('dependency-policy.yml', 'utf8')).entries;
     const selected = [];
+    const lines = new Set();
     const versions = new Set();
     const additional = new Set();
     let cliLock;
@@ -145,6 +147,8 @@ async function planCohort(
         if (transitive) {
             assert.ok(automatic && !linkedDependency);
             const target = transitiveInput(before, after, oldLock, newLock);
+            for (const v of transitiveVersions(oldLock, newLock, target.name)) lines.add(v);
+            assert.ok(agreeOnLines(lines), 'Inconsistent transitive targets across repositories');
             await assertTransitiveSource(pr, target, request);
             assert.equal(target.name, dependency);
             versions.add(target.version);

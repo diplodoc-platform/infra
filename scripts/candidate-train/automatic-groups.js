@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const {declares, dependencyTargets, linkedFamily, validateDependencyTargets} = require('./cohort');
 const {groupRisk, riskWeight} = require('./risk');
+const {agreeOnLines} = require('./lock-evolution');
 const {transitiveInput} = require('./transitive');
 
 /** Only validated lock-only updates may provide a transitive target. */
@@ -76,6 +77,7 @@ function automaticGroups(
         if (
             transitive &&
             (seeds.length > 5 ||
+                !agreeOnLines(seeds.flatMap((s) => s.lines || [dependency.version])) ||
                 !seeds.every((item) => item.transitive) ||
                 new Set(seeds.map((item) => item.repo)).size !== seeds.length)
         ) {

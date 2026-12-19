@@ -97,7 +97,14 @@ function recoverConflicts(group, conflicts) {
         if (!seed) requests.push(request);
         else {
             const {sha, baseSha, integrity} = seed;
-            replacements.push({repo, number, sha, baseSha, integrity});
+            replacements.push({
+                repo,
+                number,
+                sha,
+                baseSha,
+                ...(seed.patchBase ? {patchBase: seed.patchBase} : {}),
+                integrity,
+            });
         }
     }
     if (!replacements.length) return;
@@ -154,21 +161,33 @@ function supersededLockUpdate(
 
 // A separate tooling upgrade may have to raise this dev dependency further.
 // Do not consume or close that PR. It will need fresh evidence on its own base.
-function requiredByOtherTool([before, after, oldLock, newLock], {name, version}) {
+function requiredByOtherTool([before, after, oldLock, newLock], {name, version}, leaf = false) {
     const offered = lockedVersion(newLock, name);
     if (
-        !before.devDependencies?.[name] ||
+        (leaf
+            ? declares(before, name) ||
+              declares(after, name) ||
+              !oldLock.packages['node_modules/' + name]?.dev ||
+              !newLock.packages['node_modules/' + name]?.dev ||
+              !isDeepStrictEqual({...before, devDependencies: after.devDependencies}, after)
+            : !before.devDependencies?.[name]) ||
         !SECTIONS.every((section) => before[section]?.[name] === after[section]?.[name]) ||
         !satisfiesStable(offered, `>${version}`) ||
         offered.split('.')[0] !== version.split('.')[0]
     )
         return false;
-    return Object.keys(before.devDependencies).some((tool) => {
+    return Object.keys(before.devDependencies || {}).some((tool) => {
         if (tool === name || !after.devDependencies?.[tool]) return false;
         const key = `node_modules/${tool}`;
         const old = oldLock.packages[key];
         const next = newLock.packages[key];
         const range = next?.dependencies?.[name];
+        if (
+            leaf &&
+            (before.devDependencies[tool] === after.devDependencies[tool] ||
+                lookup(oldLock, key, name) !== 'node_modules/' + name)
+        )
+            return false;
         return (
             old &&
             next &&
@@ -306,12 +325,30 @@ async function assertNoCompetingPull(repo, name, pulls, readSource, request, pin
             )
         ) {
             const recovery = proposed.recovery;
+            // A separate tooling migration can require a newer dev-only leaf.
+            // Neither consume its version nor close it as a replacement.
+            if (
+                recovery &&
+                pr.number !== recovery.number &&
+                pr.base.sha === proposed.baseSha &&
+                mergeBase === proposed.baseSha &&
+                pr.head.ref.startsWith('dependabot/npm_and_yarn/') &&
+                files.length === 2 &&
+                files.some((f) => f.filename === 'package.json') &&
+                files.some((f) => f.filename === 'package-lock.json') &&
+                requiredByOtherTool(values, proposed.dependency, true)
+            )
+                continue;
             if (recovery && files.length === 1 && files[0].filename === 'package-lock.json') {
                 if (pr.number === recovery.number) {
                     assert.equal(pr.base.sha, recovery.baseSha, 'Conflict base advanced');
                     assert.ok(pr.head.ref.startsWith('dependabot/npm_and_yarn/'));
                     assert.equal(pr.head.sha, recovery.sha, 'Conflict source advanced');
-                    assert.equal(mergeBase, recovery.baseSha, 'Conflict base changed');
+                    assert.equal(
+                        mergeBase,
+                        recovery.patchBase || recovery.baseSha,
+                        'Conflict base changed',
+                    );
                     assert.equal(pr.draft, false);
                     const hold = await readSourceHold(repo, pr, request);
                     if (hold) assertNotHeld(proposed.dependency, [hold]);

@@ -32,8 +32,23 @@ function transitiveInput(before, after, oldLock, newLock) {
     assert.deepEqual(next[''], previous[''], 'Unrelated lock root changed');
     const paths = Object.keys(next).filter((key) => !isDeepStrictEqual(previous[key], next[key]));
     assert.ok(paths.length, 'Empty transitive update');
+    // Keep a single selection key. The source SHA binds every parallel major
+    // and build verifies every matching provider, including nested copies.
     const name = packageName(paths[0]);
-    const version = next[paths[0]].version;
+    const versions = new Map();
+    for (const key of paths) {
+        const version = next[key].version;
+        const major = version.split('.')[0];
+        assert.equal(previous[key].version.split('.')[0], major, 'Major transitive update');
+        assert.ok(
+            !versions.has(major) || versions.get(major) === version,
+            'Ambiguous transitive version',
+        );
+        versions.set(major, version);
+    }
+    const version = [...versions.values()]
+        .sort((a, b) => a.localeCompare(b, 'en', {numeric: true}))
+        .at(-1);
     const target = {name, version};
     validateDependencyTargets(target);
     assert.ok(!declares(after, name), 'A direct dependency requires a direct update');
@@ -44,16 +59,16 @@ function transitiveInput(before, after, oldLock, newLock) {
         const entry = next[key];
         assert.ok(owned.has(key), 'Unreachable transitive lock path');
         assert.ok(
-            packageName(key) === name && entry.version === version,
+            packageName(key) === name,
             'Multiple transitive targets require a separate pilot',
         );
         assert.ok(
-            satisfiesStable(previous[key].version, `<${version}`),
+            satisfiesStable(previous[key].version, `<${entry.version}`),
             'Expected a transitive upgrade',
         );
         assert.ok(registryIdentity(name, entry), 'Unexpected transitive package identity');
         assert.ok(
-            edges.get(key)?.every(({range}) => satisfiesStable(version, range)),
+            edges.get(key)?.every(({range}) => satisfiesStable(entry.version, range)),
             `Transitive version outside a parent range: ${key}`,
         );
     }
