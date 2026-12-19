@@ -1166,6 +1166,85 @@ test('Morning resumes from the bot replacement alone and keeps the higher consum
     await assert.rejects(resume(), /no longer eligible/);
 });
 
+test('failed stale lock maintenance can only seed a replacement on a verified parent and head', async () => {
+    const {api, pr, run, commit} = conflictingLock(true);
+    pr.mergeable = true;
+    pr.rebaseable = true;
+    const job = {
+        name: 'Update package-lock.json',
+        head_sha: pr.head.sha,
+        app: {id: 15368},
+        status: 'completed',
+        conclusion: 'failure',
+        id: 10,
+    };
+    api.evidence.fetchCheckRuns = async () => ({check_runs: [job]});
+    const result = await run();
+    assert.deepEqual(result.group?.sources, [], JSON.stringify(result.excluded));
+    assert.equal(result.group.replacements[0].sha, pr.head.sha);
+    assert.equal((await run({prepareMissing: false})).group, null);
+    job.head_sha = sha('1');
+    assert.equal((await run()).group, null);
+    job.head_sha = pr.head.sha;
+    job.status = 'queued';
+    assert.equal((await run()).group, null);
+    job.status = 'completed';
+    commit.parents = [];
+    assert.equal((await run()).group, null);
+});
+
+test('a current dev-tool migration may independently require a newer transitive leaf', async () => {
+    const repo = 'alpha',
+        name = 'flatted',
+        tool = '@vitest/ui',
+        baseSha = sha('b'),
+        head = sha('c');
+    const before = {devDependencies: {[tool]: '^2.1.9'}},
+        after = {devDependencies: {[tool]: '^5.1.2'}};
+    const lock = (version, range, leaf) => ({
+        packages: {
+            '': before,
+            ['node_modules/' + tool]: {version, dependencies: {flatted: range}},
+            'node_modules/flatted': {version: leaf, dev: true},
+        },
+    });
+    const old = lock('2.1.9', '^3.3.1', '3.3.3'),
+        next = lock('5.1.2', '^3.4.4', '3.6.1');
+    next.packages[''] = after;
+    const pr = {
+        number: 8,
+        user: {login: 'dependabot[bot]'},
+        base: {sha: baseSha},
+        head: {
+            sha: head,
+            repo: {full_name: namespace + '/' + repo},
+            ref: 'dependabot/npm_and_yarn/vitest',
+        },
+    };
+    const read = async (_, id, file) =>
+        JSON.stringify(
+            file === 'package.json' ? (id === head ? after : before) : id === head ? next : old,
+        );
+    const request = async (route) =>
+        route.includes('compare')
+            ? {merge_base_commit: {sha: baseSha}}
+            : ['package.json', 'package-lock.json'].map((filename) => ({
+                  filename,
+                  status: 'modified',
+              }));
+    const check = () =>
+        assertNoCompetingPull(repo, name, [pr], read, request, undefined, {
+            baseSha,
+            dependency: {name, version: '3.4.2'},
+            recovery: {number: 7},
+        });
+    await check();
+    next.packages['node_modules/flatted'].dev = false;
+    await assert.rejects(check(), /already changes/);
+    next.packages['node_modules/flatted'].dev = true;
+    next.packages['node_modules/' + tool].dependencies.flatted = '^3.3.1';
+    await assert.rejects(check(), /already changes/);
+});
 function conflictingLock(transitive = false) {
     const api = apiFixture();
     const repo = 'alpha';

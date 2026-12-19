@@ -75,7 +75,7 @@ async function publishLock(
 
 async function writePreparedPull(
     item,
-    {branch, title, body, previous},
+    {branch, title, body, previous, draft = false},
     bot,
     request,
     appRequest,
@@ -151,11 +151,12 @@ async function writePreparedPull(
         body: {
             head: branch,
             base: 'master',
-            draft: false,
+            draft,
             title,
             body,
         },
     });
+    if (draft) assert.equal(pr.draft, true);
     assert.ok(isPreparedSource(pr));
     assert.equal(pr.head.ref, branch);
     assert.equal(pr.head.sha, head);

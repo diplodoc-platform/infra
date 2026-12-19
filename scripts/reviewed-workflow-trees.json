@@ -1,4 +1,5 @@
 {
+  "ajv": ["9e6540f4706e009bc29c7fa5381ef38a0ba803d0"],
   "algolia-extension": [
     "ace8f091ee94ac000b0186107ee7e6ac7451af1a",
     "eb83b2f64a32baa8dea0dadf665fd93342d7b41e",
@@ -16,7 +17,10 @@
     "68d6a687d5efbd0c0f2f940b7ae603297df345df",
     "fdceeb352d5ec48e8a3c37b6b5f14224aa5b69f9"
   ],
-  "mermaid-extension": ["fdceeb352d5ec48e8a3c37b6b5f14224aa5b69f9"],
+  "mermaid-extension": [
+    "fdceeb352d5ec48e8a3c37b6b5f14224aa5b69f9",
+    "bad1e19a3e35420318f99598e774649564d39776"
+  ],
   "openapi-extension": [
     "68d6a687d5efbd0c0f2f940b7ae603297df345df",
     "fdceeb352d5ec48e8a3c37b6b5f14224aa5b69f9",
