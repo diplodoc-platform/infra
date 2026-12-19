@@ -542,6 +542,81 @@ test('Morning with an exact target cannot select a different ready group', async
     assert.deepEqual(plan.cohort.dependency, {name: '@types/example', version: '1.1.0'});
 });
 
+test('a same-version feature may coexist with a fresh lock-only PR, never substitute for it', async () => {
+    const name = '@gravity-ui/icons';
+    const current = sha('a'),
+        base = sha('b'),
+        head = sha('c');
+    const proposed = {baseSha: current, dependency: {name, version: '2.24.1'}};
+    const pr = {
+        number: 529,
+        user: {type: 'User', login: 'maintainer'},
+        labels: [],
+        base: {ref: 'master', sha: current},
+        head: {
+            sha: head,
+            ref: 'codex/client-v6-source',
+            repo: {full_name: 'diplodoc-platform/client'},
+        },
+    };
+    const files = ['package.json', 'package-lock.json', 'src/client/app.tsx'].map((filename) => ({
+        filename,
+        status: 'modified',
+    }));
+    const request = async (route) =>
+        route.includes('/compare/') ? {merge_base_commit: {sha: base}} : files;
+    const ranges = {[current]: '^2.11.0', [base]: '^2.11.0', [head]: '^2.22.0'};
+    const versions = {[base]: '2.24.0', [head]: '2.24.1'};
+    const read = (_repo, ref, file) =>
+        JSON.stringify(
+            file === 'package.json'
+                ? {dependencies: {[name]: ranges[ref]}}
+                : {packages: {['node_modules/' + name]: {version: versions[ref]}}},
+        );
+    const check = (patch = {}, proposal = proposed) =>
+        assertNoCompetingPull(
+            'client',
+            name,
+            [{...pr, ...patch}],
+            read,
+            request,
+            undefined,
+            proposal,
+        );
+    await check();
+    const blocked = /client#529 already changes/;
+    for (const patch of [
+        {user: {login: 'dependabot[bot]', type: 'Bot'}},
+        {user: {login: 'diplodoc-bot', type: 'User'}},
+        {labels: [{name: 'dependency-train:hold'}]},
+        {head: {...pr.head, repo: {full_name: 'outside/client'}}},
+        {head: {...pr.head, ref: 'codex/dependency-group-old'}},
+        {base: {...pr.base, sha: base}},
+    ])
+        await assert.rejects(check(patch), blocked);
+    await assert.rejects(check({}, {...proposed, recovery: {}}), blocked);
+    ranges[current] = '2.24.0';
+    await assert.rejects(check(), blocked);
+    ranges[current] = '^2.11.0';
+    ranges[head] = '^3.0.0';
+    await assert.rejects(check(), blocked);
+    ranges[head] = '^2.22.0';
+    versions[head] = '2.24.2';
+    await assert.rejects(check(), blocked);
+    versions[head] = '2.24.1';
+    for (const filename of [
+        'README.md',
+        'src/a.test.ts',
+        'src/fixtures/a.js',
+        '.github/workflows/test.yml',
+    ]) {
+        files[2].filename = filename;
+        await assert.rejects(check(), blocked);
+    }
+    files.pop();
+    await assert.rejects(check(), blocked);
+});
+
 test('a stale PR touching an unrelated lock entry does not reserve an update from newer master', async () => {
     const name = 'example';
     const manifest = JSON.stringify({devDependencies: {example: '^1.0.0'}});

@@ -5,6 +5,7 @@
     "c3d4dd762c0f5f7a899732936cd9e48fdec6d64e",
     "87c7a8562f1430d3f235ce92baba3b7df2565414"
   ],
+  "client": ["fdceeb352d5ec48e8a3c37b6b5f14224aa5b69f9"],
   "components": [
     "497eb367ebeaa37bc1c4f970b1e6eca06cfde150",
     "fa23f5cd1525692f054eb917d9dd6775d3b15d71",
@@ -15,6 +16,7 @@
     "68d6a687d5efbd0c0f2f940b7ae603297df345df",
     "fdceeb352d5ec48e8a3c37b6b5f14224aa5b69f9"
   ],
+  "mermaid-extension": ["fdceeb352d5ec48e8a3c37b6b5f14224aa5b69f9"],
   "openapi-extension": [
     "68d6a687d5efbd0c0f2f940b7ae603297df345df",
     "fdceeb352d5ec48e8a3c37b6b5f14224aa5b69f9",
