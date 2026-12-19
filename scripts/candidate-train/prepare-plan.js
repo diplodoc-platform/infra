@@ -6,6 +6,7 @@ const {lookup} = require('./peer-policy');
 const {parentEdges} = require('./transitive');
 const {OWNER, SHA, pages, fileAt, SECTIONS} = require('./common');
 const {
+    BOT,
     preparedBranch,
     preparation,
     assertUnregisteredPin,
@@ -13,7 +14,7 @@ const {
     touchesInput,
 } = require('./prepare-policy');
 const {declares} = require('./cohort');
-const {matchingHold, readSourceHold, assertNotHeld} = require('./holds');
+const {HOLD_LABEL, matchingHold, readSourceHold, assertNotHeld} = require('./holds');
 const {satisfiesStable} = require('./peer-range');
 
 // A stale lock-only PR can suggest the dependency, never the contents of its replacement.
@@ -209,6 +210,62 @@ function compatibleParentUpdate([before, after, oldLock, newLock], {name, versio
     });
 }
 
+function permitsDirectVersion(manifest, {name, version}) {
+    return (
+        declares(manifest, name) &&
+        SECTIONS.every(
+            (section) =>
+                !Object.hasOwn(manifest[section] || {}, name) ||
+                satisfiesStable(version, manifest[section][name]),
+        )
+    );
+}
+
+// A feature may already use the same direct version. Only allow a separate
+// lock-only update from master. Never read the feature as a candidate source.
+async function parallelFeature(repo, pr, files, values, proposed, readSource) {
+    if (
+        proposed.recovery ||
+        proposed.retarget ||
+        pr.user?.type !== 'User' ||
+        !pr.user.login ||
+        pr.user.login === BOT ||
+        pr.base.ref !== 'master' ||
+        pr.base.sha !== proposed.baseSha ||
+        pr.head.repo?.full_name !== OWNER + '/' + repo ||
+        !pr.head.ref ||
+        /^(dependabot\/|codex\/dependency-)/.test(pr.head.ref) ||
+        !Array.isArray(pr.labels) ||
+        pr.labels.some(({name}) => name === HOLD_LABEL)
+    )
+        return false;
+
+    const {name, version} = proposed.dependency;
+    const [, manifest, , lock] = values;
+    if (
+        lockedVersion(lock, name) !== version ||
+        !permitsDirectVersion(manifest, proposed.dependency)
+    )
+        return false;
+    if (
+        !files.some(
+            ({filename, status}) => filename === 'package-lock.json' && status === 'modified',
+        ) ||
+        !files.some(
+            ({filename, status}) =>
+                ['added', 'modified', 'renamed'].includes(status) &&
+                /^(src|lib|plugins|packages|extensions)\/.+\.[cm]?[jt]sx?$/.test(filename) &&
+                !/(^|\/)(__tests__|tests?|fixtures|__fixtures__|dist|build)\/|\.(test|spec|d)\.[cm]?[jt]sx?$/.test(
+                    filename,
+                ),
+        )
+    )
+        return false;
+
+    const base = JSON.parse(await readSource(repo, proposed.baseSha, 'package.json'));
+    return permitsDirectVersion(base, proposed.dependency);
+}
+
 async function assertNoCompetingPull(repo, name, pulls, readSource, request, pinSeed, proposed) {
     for (const pr of pulls) {
         if (
@@ -231,6 +288,11 @@ async function assertNoCompetingPull(repo, name, pulls, readSource, request, pin
         assert.match(mergeBase, SHA);
         const values = await readInputs(readSource, repo, mergeBase, pr.head.sha);
         if (!touchesInput(...values, name)) continue;
+        if (
+            proposed?.dependency?.name === name &&
+            (await parallelFeature(repo, pr, files, values, proposed, readSource))
+        )
+            continue;
 
         if (
             proposed &&

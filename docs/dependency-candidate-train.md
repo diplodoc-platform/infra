@@ -95,6 +95,12 @@ publishes at most one CLI PR, for the first successful attempt, after the
 publisher independently rechecks that group's exact sources and payload.
 Explicit cohorts and legacy waves still prepare one candidate.
 
+A feature branch in the same repository may already lock the target version.
+If a human PR also changes implementation code, both manifests allow that exact
+version and the PR is not on hold, Refresh can prepare a separate lock-only
+update from current master. The feature branch supplies no files, approvals or
+CI evidence. Dependency-only PRs, forks and competing versions still block it.
+
 ### Optional batching
 
 After deploying a compatible verifier, set `DEPENDENCY_TRAIN_BATCH_SIZE` on infra
@@ -785,8 +791,8 @@ artifact includes the candidate lockfiles. A dry run works before the target
 repositories have deployed the reviewed candidate workflows.
 
 Live preparation supports the reviewed workflow trees for `algolia-extension`,
-`components`, `liquid`, `openapi-extension`, `tabs-extension`, `transform` and
-`translation`. The infra GitHub App
+`client`, `components`, `liquid`, `mermaid-extension`, `openapi-extension`,
+`tabs-extension`, `transform` and `translation`. The infra GitHub App
 creates branches in the original repositories, and
 `diplodoc-bot` opens the source PRs. The writer validates the complete plan and
 checks the reviewed workflow directory of each repository before writing.
