@@ -398,11 +398,12 @@ function verifyCohortInput(plan, node, lock, directory) {
     if (transitiveGroup(plan) && plan.cohort.companions.includes(node.repo)) {
         const {name, version} = plan.cohort.dependency;
         const owned = reachable(lock);
-        const paths = [...owned].filter(
-            (key) => packageName(key) === name && lock.packages[key].version === version,
-        );
+        const paths = [...owned].filter((key) => packageName(key) === name);
         const edges = parentEdges(lock);
-        assert.ok(paths.length, `Missing locked transitive input: ${name}@${version}`);
+        assert.ok(
+            paths.some((key) => lock.packages[key].version === version),
+            `Missing locked transitive input: ${name}@${version}`,
+        );
         for (const key of paths) {
             const location = path.join(directory, key);
             for (const {parent} of edges.get(key)) {
@@ -415,7 +416,7 @@ function verifyCohortInput(plan, node, lock, directory) {
                 );
                 assert.equal(
                     actual.manifest.version,
-                    version,
+                    lock.packages[key].version,
                     `Installed transitive input changed: ${key}`,
                 );
             }

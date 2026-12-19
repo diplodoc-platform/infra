@@ -11,7 +11,12 @@ const {
     classifyVersionChange,
 } = require('../dependency-policy-review');
 const {filterEntriesForRepo} = require('../generate-dependency-policy');
-const {fetchRequiredChecks, fetchCheckRuns, deriveChecksGreen} = require('../auto-merge');
+const {
+    fetchRequiredChecks,
+    fetchCheckRuns,
+    deriveChecksGreen,
+    latestRequiredRun,
+} = require('../auto-merge');
 const {
     OWNER,
     SHA,
@@ -36,6 +41,7 @@ const {
 } = require('./waves');
 
 const SUMMARY_LIMIT = 100;
+const {safeTreeDelta, originalBase, transitiveVersions} = require('./lock-evolution');
 const {batchGroups, combinePlans} = require('./batch');
 const {canRetryChecks} = require('./refresh-checks');
 const {planCohort} = require('./cohort-plan');
@@ -87,13 +93,24 @@ function allowlist(value) {
     return repos;
 }
 
+function failedLockJob(checks, sha) {
+    const run = latestRequiredRun(
+        checks?.check_runs || [],
+        {context: 'Update package-lock.json', appId: 15368},
+        sha,
+    );
+    return run?.status === 'completed' && run.conclusion === 'failure';
+}
+
 // Report the strongest blocker even when npm listed a path move before a major.
-function pilotReason(changes, before, after, oldLock, newLock) {
+function pilotReason(changes, before, after, oldLock, newLock, allowTreeDelta) {
     const blockers = new Map();
     for (const {change, ignored, type} of changes) {
         const {name, from, to, changeType} = change;
         const kind = changeType === 'changed' ? classifyVersionChange(from, to) : changeType;
         if (!ignored && ['patch', 'minor'].includes(kind)) continue;
+        if (!ignored && type !== 'direct' && ['added', 'removed'].includes(kind) && allowTreeDelta)
+            continue;
         const path = `node_modules/${name}`;
         const direct =
             type === 'direct' ||
@@ -132,6 +149,7 @@ function assess(
         dependency = '',
         maxRisk = 'low',
         reconciled = false,
+        onPilot,
     } = {},
 ) {
     assert.ok(!integration || manual);
@@ -237,8 +255,26 @@ function assess(
         assert.equal(pr.head.ref, preparedBranch(target));
         validatePreparedLock(before, oldLock, newLock, target, manifest);
     }
-    const reason = pilotReason(changes, before, after, oldLock, newLock);
-    if (reason) assert.fail(reason);
+    const allowTreeDelta =
+        !manual &&
+        !prepared &&
+        !reconciled &&
+        pr.user.login === 'dependabot[bot]' &&
+        files.length === 1 &&
+        files[0].filename === 'package-lock.json' &&
+        isDeepStrictEqual(before, after) &&
+        safeTreeDelta(oldLock, newLock);
+    const reason = pilotReason(changes, before, after, oldLock, newLock, allowTreeDelta);
+    if (reason) {
+        if (
+            !manual &&
+            !prepared &&
+            !reconciled &&
+            reason.startsWith('Individual pilot required: direct major ')
+        )
+            onPilot?.();
+        assert.fail(reason);
+    }
     return assessment;
 }
 
@@ -263,6 +299,7 @@ async function planTrain(
         includeAlternatives = false,
         includeCurrent = false,
         isEmptyRebase,
+        collectPeers = false,
     } = {},
 ) {
     const refreshed = readRefreshReceipt(env);
@@ -361,6 +398,7 @@ async function planTrain(
     const openPulls = new Map();
     const pinSeeds = [];
     const conflicts = [];
+    const peerSeeds = [];
     let cliLock;
     const readSource = (repo, sha, filename) => {
         const key = `${repo}:${sha}:${filename}`;
@@ -427,6 +465,37 @@ async function planTrain(
                     `/repos/${OWNER}/${repo}/pulls/${pr.number}/files`,
                     request,
                 );
+                const project = require('./lock-evolution').separateProject(repo, files);
+                if (project) {
+                    const {directory, job} = project;
+                    const checks = await evidence.fetchCheckRuns(
+                        env.GH_TOKEN,
+                        OWNER,
+                        repo,
+                        pr.head.sha,
+                    );
+                    const check = latestRequiredRun(
+                        checks.check_runs || [],
+                        {context: job, appId: 15368},
+                        pr.head.sha,
+                    );
+                    const result = check?.conclusion || check?.status || 'no exact-head result';
+                    excluded.push({
+                        repo,
+                        number: pr.number,
+                        reason:
+                            'Separate ' +
+                            directory +
+                            ' project: ' +
+                            job +
+                            ' (' +
+                            result +
+                            ')' +
+                            (conflict ? ' – conflict' : ''),
+                        project: {directory, job, sha: pr.head.sha, result, conflict},
+                    });
+                    continue;
+                }
                 if (conflict) {
                     assert.ok(
                         files.every((file) => file.status === 'modified') &&
@@ -444,10 +513,18 @@ async function planTrain(
                         [pr.base.sha],
                     );
                 }
+                const base =
+                    stale &&
+                    !conflict &&
+                    pr.user.login === 'dependabot[bot]' &&
+                    files.length === 1 &&
+                    files[0].filename === 'package-lock.json'
+                        ? await originalBase(pr, repo, readSource, request)
+                        : pr.base.sha;
                 const [before, after, oldLock, newLock] = await Promise.all([
-                    readSource(repo, pr.base.sha, 'package.json'),
+                    readSource(repo, base, 'package.json'),
                     readSource(repo, pr.head.sha, 'package.json'),
-                    readSource(repo, pr.base.sha, 'package-lock.json'),
+                    readSource(repo, base, 'package-lock.json'),
                     readSource(repo, pr.head.sha, 'package-lock.json'),
                 ]).then((items) => items.map(JSON.parse));
                 let reconciliation;
@@ -469,6 +546,25 @@ async function planTrain(
                 const assessment = assess(pr, files, before, after, oldLock, newLock, registry, {
                     maxRisk: risk.maxRisk,
                     reconciled: Boolean(reconciliation),
+                    onPilot: () => {
+                        if (
+                            !refresh ||
+                            !collectPeers ||
+                            !prepareMissing ||
+                            !['high', 'critical'].includes(risk.maxRisk) ||
+                            risk.exact
+                        )
+                            return;
+                        const seed = require('./peer-proposal').peerSeed(
+                            pr,
+                            files,
+                            before,
+                            after,
+                            oldLock,
+                            newLock,
+                        );
+                        if (seed) peerSeeds.push(seed);
+                    },
                 });
                 if (assessment.replacementTarget)
                     await assertTransitiveSource(pr, assessment.replacementTarget, request);
@@ -492,6 +588,11 @@ async function planTrain(
                                 files[0].status === 'modified',
                         );
                     const transitive = !declares(after, input.name);
+                    if (transitive) {
+                        for (const version of transitiveVersions(oldLock, newLock, input.name)) {
+                            assertNotHeld({name: input.name, version}, holds);
+                        }
+                    }
                     for (const {name} of dependencyTargets(input)) {
                         assert.ok(
                             transitive
@@ -526,7 +627,7 @@ async function planTrain(
                 );
                 const source = `${repo}#${pr.number}`;
                 const input = inputs.get(source);
-                if (conflict) {
+                const rememberReplacement = () => {
                     // This is a version hint, never a source or evidence of passing CI.
                     assert.equal(workspacePackage.sha, current);
                     assert.ok(!input.related, 'A conflicting linked update needs a separate pilot');
@@ -553,11 +654,15 @@ async function planTrain(
                         number: pr.number,
                         sha: pr.head.sha,
                         baseSha: pr.base.sha,
+                        ...(base !== pr.base.sha ? {patchBase: base} : {}),
                         integrity: newLock.packages[`node_modules/${input.name}`].integrity,
                         risk: assessment.maxRisk,
                         createdAt: new Date(pr.created_at).toISOString(),
                         transitive: !declares(after, input.name),
                     });
+                };
+                if (conflict) {
+                    rememberReplacement();
                     continue;
                 }
                 if (
@@ -605,6 +710,32 @@ async function planTrain(
                     pr.head.ref.startsWith('dependabot/');
                 const publisher = {allowUnboundPublisher: true};
                 const green = deriveChecksGreen(checks, requiredChecks, pr.head.sha, publisher);
+                // A failed legacy lock job can seed a fresh, separately tested PR.
+                // No existing CI result or commit is carried into the candidate.
+                if (
+                    !green &&
+                    prepareMissing &&
+                    retryable &&
+                    input &&
+                    !declares(after, input.name) &&
+                    pr.head.ref.startsWith('dependabot/npm_and_yarn/') &&
+                    files.length === 1 &&
+                    files[0].filename === 'package-lock.json' &&
+                    files[0].status === 'modified' &&
+                    failedLockJob(checks, pr.head.sha)
+                ) {
+                    const commit = await request(
+                        '/repos/' + OWNER + '/' + repo + '/commits/' + pr.head.sha,
+                    );
+                    assert.equal(commit.sha, pr.head.sha);
+                    assert.equal(commit.author?.login, 'dependabot[bot]');
+                    assert.deepEqual(
+                        commit.parents.map((item) => item.sha),
+                        [base],
+                    );
+                    rememberReplacement();
+                    continue;
+                }
                 assert.ok(
                     green ||
                         (retryable &&
@@ -616,7 +747,12 @@ async function planTrain(
                     'Invalid source PR date',
                 );
                 const item = {
-                    ...(input && !declares(after, input.name) ? {transitive: true} : {}),
+                    ...(input && !declares(after, input.name)
+                        ? {
+                              transitive: true,
+                              lines: [...transitiveVersions(oldLock, newLock, input.name)],
+                          }
+                        : {}),
                     ...(isPreparedSource(pr) ? {prepared: true} : {}),
                     ...(reconciliation ? {reconciles: reconciliation.seed} : {}),
                     repo,
@@ -624,6 +760,7 @@ async function planTrain(
                     sha: pr.head.sha,
                     baseSha: pr.base.sha,
                     ...(stale ? {refreshTo: current} : {}),
+                    ...(base !== pr.base.sha ? {patchBase: base} : {}),
                     manifest: after,
                     risk: assessment.maxRisk,
                     profile: assessment.verificationProfile,
@@ -702,12 +839,12 @@ async function planTrain(
                 dependency: group.dependency,
                 risk: group.risk,
                 sources: group.requests.map((request) => {
-                    const {sha, baseSha, refreshTo, prepared, risk, profile} = sources.get(
-                        sourceKey(request),
-                    );
+                    const {sha, baseSha, patchBase, refreshTo, prepared, risk, profile} =
+                        sources.get(sourceKey(request));
                     return {
                         repo: request.repo,
                         number: request.number,
+                        ...(patchBase ? {patchBase} : {}),
                         sha,
                         baseSha,
                         risk,
@@ -872,6 +1009,7 @@ async function planTrain(
                     metapackageSha,
                     ...(includeCurrent ? {cliSha: cli.sha} : {}),
                     group: selected,
+                    ...(collectPeers && !selected ? {peerSeeds, holds} : {}),
                     ...(obsolete.length ? {obsolete} : {}),
                     excluded,
                     blockedGroups,

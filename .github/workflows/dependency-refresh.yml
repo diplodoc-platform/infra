@@ -112,6 +112,7 @@ jobs:
         env:
           TRAIN_COMPONENT_LOG_TOKEN: ${{ steps.evidence.outputs.token }}
           GH_TOKEN: ${{ github.token }}
+          DEPENDENCY_TRAIN_PEER_REVIEW_ENABLED: ${{ vars.DEPENDENCY_TRAIN_PEER_REVIEW_ENABLED }}
           DEPENDENCY_TRAIN_SELECTION_MODE: cohort
           DEPENDENCY_TRAIN_REPOSITORIES: ${{ inputs.repositories || vars.DEPENDENCY_TRAIN_REPOSITORIES }}
           DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED: ${{ vars.DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED }}
@@ -121,6 +122,28 @@ jobs:
           DEPENDENCY_TRAIN_REFRESH_TARGET: ${{ inputs.from_morning && inputs.morning_target || inputs.target }}
           DEPENDENCY_TRAIN_INLINE_REFRESH: ${{ inputs.from_morning == true }}
         run: node scripts/candidate-train/refresh.js
+      - name: Scope draft migration write access
+        id: peer-app
+        if: >-
+          steps.plan.outputs.peer_repo != '' && github.repository == 'diplodoc-platform/infra' &&
+          github.ref == 'refs/heads/master' && vars.DEPENDENCY_TRAIN_PEER_REVIEW_ENABLED == 'true' &&
+          (inputs.from_morning == true || github.event_name == 'schedule' || inputs.dry_run == false)
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.INFRA_APP_ID }}
+          private-key: ${{ secrets.INFRA_APP_PRIVATE_KEY }}
+          owner: diplodoc-platform
+          repositories: ${{ steps.plan.outputs.peer_repo }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Publish one draft for manual migration review
+        if: steps.peer-app.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRAIN_GROUP_APP_TOKEN: ${{ steps.peer-app.outputs.token }}
+          TRAIN_GROUP_APP_SLUG: ${{ steps.peer-app.outputs.app-slug }}
+          PEER_REPO: ${{ steps.plan.outputs.peer_repo }}
+        run: node scripts/candidate-train/peer-review.js
       - name: Close PRs with a verified empty rebase
         if: >-
           steps.plan.outputs.obsolete == 'true' &&
@@ -143,6 +166,7 @@ jobs:
           path: |
             dependency-refresh-plan.json
             dependency-refresh-locks.json
+            dependency-peer-review.json
           if-no-files-found: error
       - name: Rebase eligible stale PRs and verify their resulting trees
         id: apply

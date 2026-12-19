@@ -818,7 +818,7 @@ version such as `esbuild-sass-plugin@3.7.0`. The `dependency-refresh-plan`
 artifact includes the candidate lockfiles. A dry run works before the target
 repositories have deployed the reviewed candidate workflows.
 
-Live preparation supports the reviewed workflow trees for `algolia-extension`,
+Live preparation supports the reviewed workflow trees for `ajv`, `algolia-extension`,
 `client`, `components`, `liquid`, `mermaid-extension`, `openapi-extension`,
 `tabs-extension`, `transform` and `translation`. The existing `diplodoc-app[bot]`
 installation creates commits, branches and PRs in the selected original
@@ -873,3 +873,40 @@ Preview, approval and Merge candidates use the same complete list. If the reposi
 already has a selected source, reconciliation must put the combined change in that
 one source PR. An unresolved conflict blocks the group before a merge.
 A feature-branch dry run produces the plan and performs no writes.
+
+## Lockfile recovery and manual migrations
+
+Refresh can group parallel release lines of a single transitive package.
+Each changed path must advance within its major, agree with other targets on that
+line and satisfy every parent range. The highest changed version is the selection
+key. The original SHA binds all other paths. Installation verifies the providers
+and their trees at every reachable location. A direct lock-only upgrade can add
+or remove up to five exclusive registry leaves with unchanged surrounding edges.
+Shared, optional, platform-specific and scripted leaves require separate review.
+
+A stale native PR with a failed GitHub Actions lock-maintenance job can supply an
+exact transitive leaf target. Refresh builds a replacement on current master and
+verifies the registry identity. The replacement needs fresh CI, including its
+required deep profile. Transform's e2e and playground projects are reported using
+their own workflow results at the source SHA and stay outside root selection.
+
+### Optional manual peer review
+
+Set `DEPENDENCY_TRAIN_PEER_REVIEW_ENABLED=true` on infra to allow one draft after
+Refresh exhausts the ordinary groups. The default is off. Require automatic risk
+selection, a high or critical ceiling and missing PR preparation. To preview, use
+Refresh Depends with `dry_run=true`, `prepare_missing=true` and an optional exact
+`target` such as `vitest@5.0.2`. Inspect the plan artifact and job summary.
+
+The reviewed families are Vitest and its adapters, Mermaid and layout-elk,
+TypeScript ESLint, Rspack and Stylelint with the Gravity preset. Only Vitest and
+TypeScript ESLint can infer an adapter release from its host. The packages must
+already be declared. An exact common release or an explicit compatible pair,
+a real peer edge, a reviewed workflow tree and a successful npm resolution are
+required. Refresh tries up to three installations without lifecycle scripts.
+A live run on master may open one draft through the same GitHub App as other
+prepared PRs. Both the App-aware lock workflow and the reviewed deep caller
+are required. AJV must also have read-only schema verification on candidate
+branches before its workflow tree is eligible. The draft produces no train
+receipt or automatic approval and leaves the original PRs open. Review full CI
+and downstream compatibility before merging a migration.
