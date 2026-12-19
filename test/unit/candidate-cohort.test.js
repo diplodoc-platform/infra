@@ -322,4 +322,123 @@ test('a hoisted version cannot mask a missing or incorrect nested installation o
     }
 });
 
+function integrationFixture() {
+    const api = fixture();
+    for (const pr of api.pulls) pr.base.repo.full_name = 'diplodoc-platform/' + pr.base.repo.name;
+    Object.assign(api.env, {
+        GITHUB_REF: 'refs/heads/master',
+        DEPENDENCY_TRAIN_SELECTION_MODE: 'integration',
+        DEPENDENCY_TRAIN_COHORT_DEPENDENCY: '',
+        DEPENDENCY_TRAIN_COHORT_PRS: api.pulls
+            .map(
+                (pr) => pr.base.repo.name + '#' + pr.number + '@' + pr.head.sha + ':' + pr.base.sha,
+            )
+            .join(','),
+    });
+    const original = api.request;
+    api.request = async (path) =>
+        path.includes('/files?') ? [{filename: 'src/main.ts', status: 'modified'}] : original(path);
+    return api;
+}
+
+test('manual integration binds every exact revision, revalidates the group and rejects automatic merge', async () => {
+    const api = integrationFixture();
+    const plan = await select(api);
+    assert.equal(plan.cohort.integration, true);
+    assert.equal(plan.selected.length, 4);
+    assert.equal(
+        require('../../scripts/candidate-train/verified-automation').automaticMergeAllowed(
+            {},
+            plan,
+        ),
+        false,
+    );
+    const changed = structuredClone(plan);
+    delete changed.cohort.integration;
+    assert.notEqual(planId(changed), plan.id);
+    await assert.rejects(select(api, {...api.env, GITHUB_EVENT_NAME: 'schedule'}));
+    await assert.rejects(select(api, {...api.env, DEPENDENCY_TRAIN_SELECTION_MODE: 'cohort'}));
+    for (const field of ['head', 'base']) {
+        const next = integrationFixture();
+        next.pulls[0][field].sha = '0'.repeat(40);
+        await assert.rejects(select(next), /selection changed/);
+    }
+    api.pulls[0].labels = [{name: 'dependency-train:hold'}];
+    await assert.rejects(select(api), /held/);
+});
+
+test('dry-run reports drafts but never returns a publishable partial plan', async () => {
+    const api = integrationFixture();
+    api.pulls[1].draft = true;
+    await assert.rejects(select(api), /draft/);
+    const report = await select(api, {...api.env, DEPENDENCY_TRAIN_INTEGRATION_DRY_RUN: 'true'});
+    assert.equal(report.inspected.length, 4);
+    assert.deepEqual(report.selected, []);
+    assert.match(renderSelection(report), /beta#2: draft/);
+    assert.throws(() => validatePlan(report));
+});
+
+test('integration only dispatches the missing comparison for the pinned SHA after preflight', async () => {
+    const {ensureComparisons} = require('../../scripts/candidate-train/integration-testpack');
+    const api = integrationFixture();
+    const env = {
+        ...api.env,
+        GITHUB_REPOSITORY: 'diplodoc-platform/infra',
+        DEPENDENCY_TRAIN_INTEGRATION_DRY_RUN: 'false',
+    };
+    const report = {
+        inspected: [],
+        missing: [{repo: 'alpha', number: 1, sha: SHA, profile: 'ecosystem'}],
+        blockers: ['missing comparison'],
+    };
+    const dispatch = async (path, options) => {
+        if (options) {
+            assert.equal(options.body.inputs['pr-sha'], SHA);
+            assert.equal(options.body.inputs.profile, 'ecosystem');
+            return {workflow_run_id: 23};
+        }
+        return {id: 23, status: 'completed', conclusion: 'success'};
+    };
+    assert.equal(
+        await ensureComparisons(
+            env,
+            dispatch,
+            async () => report,
+            async () => {},
+        ),
+        'alpha#23',
+    );
+    report.blockers.push('draft');
+    await assert.rejects(
+        ensureComparisons(env, dispatch, async () => report),
+        /draft/,
+    );
+    await assert.rejects(
+        ensureComparisons(
+            {...env, DEPENDENCY_TRAIN_INTEGRATION_DRY_RUN: 'true'},
+            dispatch,
+            async () => report,
+        ),
+    );
+});
+
+test('manual preflight lists every changed unselected consumer before Testpack', async () => {
+    const plan = await select(integrationFixture());
+    const {integrationDrift} = require('../../scripts/candidate-train/dependency-delta');
+    plan.selected = plan.selected.filter((item) => item.repo === 'alpha');
+    const lock = {
+        packages: {
+            '': {dependencies: {'@diplodoc/beta': '*'}},
+            'node_modules/@diplodoc/beta': {
+                version: '0.0.1',
+                dependencies: {'@diplodoc/alpha': '*'},
+            },
+            'node_modules/@diplodoc/alpha': {version: '0.0.2'},
+        },
+    };
+    const blockers = integrationDrift(plan, lock);
+    assert.ok(blockers.some((entry) => entry.startsWith('beta: CLI 0.0.1')));
+    assert.ok(!blockers.some((entry) => entry.startsWith('alpha:')));
+});
+
 module.exports = {tests};

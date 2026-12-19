@@ -16,7 +16,7 @@ const yaml = require('js-yaml');
 const tests = [];
 const test = (name, fn) => tests.push({name, fn});
 
-function fixture(risk = 'low') {
+function fixture(risk = 'low', integration = false) {
     const node = (repo, sha, dependencies) => ({
         repo,
         sha: sha.repeat(40),
@@ -47,6 +47,7 @@ function fixture(risk = 'low') {
             dependency: {name: 'shared', version: '1.1.0'},
         },
     };
+    if (integration) plan.cohort = {integration: true, requests: plan.cohort.requests};
     plan.id = planId(plan);
     const planBytes = JSON.stringify(plan);
     const proofBytes = JSON.stringify({
@@ -314,6 +315,44 @@ function fixture(risk = 'low') {
         );
     return state;
 }
+
+test('manual integration requires exact human approval, CLI CI and Dependency Review before merge', async () => {
+    const f = fixture('low', true);
+    await assert.rejects(f.run(), /Dependency Review/);
+    for (const name of ['Quality', 'Dependency Review'])
+        f.checks.push({
+            id: f.checks.length + 14,
+            name,
+            app: {id: 15368},
+            head_sha: f.candidate.sha,
+            status: 'completed',
+            conclusion: 'success',
+        });
+    const request = f.request;
+    let stale = true;
+    f.request = async (route, opts) => {
+        if (route.includes('/reviews?')) {
+            const item = f.plan.selected.find((node) =>
+                route.includes('/' + node.repo + '/pulls/'),
+            );
+            return [
+                {
+                    user: {login: 'reviewer', type: 'User'},
+                    author_association: 'MEMBER',
+                    commit_id: stale ? 'a'.repeat(40) : item.sha,
+                    state: 'APPROVED',
+                },
+            ];
+        }
+        return request(route, opts);
+    };
+    for (const pr of f.pulls.values()) pr.user ||= {login: 'author'};
+    await assert.rejects(f.run(), /exact human approval/);
+    stale = false;
+    assert.equal((await f.run()).sources.length, 2);
+    assert.deepEqual(f.writes, []);
+    await assert.rejects(f.run(false, {AUTOMATIC_CHECK_ID: '10'}), /manual operator/);
+});
 
 test('dry-run preflights all sources and performs no writes', async () => {
     const f = fixture();

@@ -533,6 +533,7 @@ test('manual preparation does not require enabling scheduled execution', () => {
     assert.equal(workflow.on.workflow_dispatch.inputs.wave.default, 1);
     assert.deepEqual(Object.keys(workflow.jobs), [
         'direct-cli',
+        'integration-comparisons',
         'discover',
         'refresh',
         'select',
@@ -544,6 +545,15 @@ test('manual preparation does not require enabling scheduled execution', () => {
         'publish',
     ]);
 
+    const comparison = workflow.jobs['integration-comparisons'];
+    const app = comparison.steps.find((step) => step.id === 'testpack');
+    assert.equal(app.with.repositories, 'testpack');
+    assert.equal(app.with['permission-actions'], 'write');
+    const discoverContext = {
+        needs: {'integration-comparisons': {result: 'skipped'}},
+        cancelled: () => false,
+    };
+    assert.equal(runInNewContext(comparison.if, {github: {event_name: 'schedule'}}), false);
     for (const enabled of ['', 'false', 'true']) {
         const vars = {
             DEPENDENCY_CANDIDATE_TRAIN_ENABLED: enabled,
@@ -551,11 +561,16 @@ test('manual preparation does not require enabling scheduled execution', () => {
         };
 
         assert.equal(
-            runInNewContext(workflow.jobs.discover.if, {github: {event_name: 'schedule'}, vars}),
+            runInNewContext(workflow.jobs.discover.if, {
+                ...discoverContext,
+                github: {event_name: 'schedule'},
+                vars,
+            }),
             enabled === 'true',
         );
         assert.equal(
             runInNewContext(workflow.jobs.discover.if, {
+                ...discoverContext,
                 github: {event_name: 'schedule'},
                 vars: {...vars, DEPENDENCY_TRAIN_AUTOMATIC_GROUPS_ENABLED: 'false'},
             }),

@@ -22,7 +22,7 @@ const {
 const {withArchives, assertDependencyDelta} = require('./build');
 const {expectedIntegrationEvidence} = require('./integration-smoke');
 const {planTrain} = require('./plan');
-const {parseCohort} = require('./cohort');
+const {integrationRequests, parseCohort} = require('./cohort');
 const {runtimeArtifacts, buildReceipts} = require('./artifacts');
 const {preparationStatus} = require('./open-candidate');
 const {readRefreshReceipt} = require('./refresh-receipt');
@@ -35,6 +35,7 @@ function validatePayload(plan, directory, locks, baselineLock) {
     validatePlan(plan);
     const proof = read(path.join(directory, 'dependency-train', 'proof.json'));
     const modern = proof.schema === 3;
+    if (plan.cohort?.integration) assert.ok(modern, 'Integration requires frozen package trees');
     const allOrder = buildOrder(plan.graph, plan.selected).filter((item) => item.repo !== 'cli');
     const order = modern ? runtimeArtifacts(plan) : allOrder;
     const names = new Map(
@@ -224,7 +225,9 @@ async function revalidateSources(plan, env, request = github, evidence) {
             'Cohort publication requires manual dispatch',
         );
         assert.deepEqual(
-            parseCohort(env.DEPENDENCY_TRAIN_COHORT_PRS),
+            plan.cohort.integration
+                ? integrationRequests(env.DEPENDENCY_TRAIN_COHORT_PRS).requests
+                : parseCohort(env.DEPENDENCY_TRAIN_COHORT_PRS),
             plan.cohort.requests,
             'Publisher dispatch does not approve this exact cohort',
         );
@@ -235,6 +238,18 @@ async function revalidateSources(plan, env, request = github, evidence) {
     }
     const start = Number(env.DEPENDENCY_TRAIN_WAVE || 1);
     assert.ok(Number.isSafeInteger(start) && start >= 1, 'Invalid starting group index');
+    // Run IDs are hints only. Re-fetch the trusted comparison and re-derive the full plan.
+    if (plan.cohort.integration) {
+        assert.equal(env.DEPENDENCY_TRAIN_SELECTION_MODE, 'integration');
+        env = {
+            ...env,
+            DEPENDENCY_TRAIN_INTEGRATION_DRY_RUN: 'false',
+            DEPENDENCY_TRAIN_TESTPACK_RUNS: plan.selected
+                .filter((item) => item.manualTestpack)
+                .map((item) => item.repo + '#' + item.manualTestpack.id)
+                .join(','),
+        };
+    }
     let canonical = await planTrain(
         {...env, DEPENDENCY_TRAIN_WAVE: String(start + offset)},
         request,
@@ -279,6 +294,27 @@ async function revalidateSources(plan, env, request = github, evidence) {
 }
 
 function candidateBody(plan, runUrl) {
+    if (plan.cohort?.integration)
+        return [
+            '## Manual CLI integration — DO NOT MERGE OR RELEASE',
+            'Train ' + plan.id + ' · [Preparation](' + runUrl + ')',
+            '<!-- dependency-train:source-status:start -->',
+            ...plan.selected.map(
+                (item) =>
+                    '- ' +
+                    OWNER +
+                    '/' +
+                    item.repo +
+                    '#' +
+                    item.number +
+                    ' · ' +
+                    item.sha +
+                    ' · CI passed at selection',
+            ),
+            '<!-- dependency-train:source-status:end -->',
+            'After successful verification use Preview candidates, then Merge candidates. Each source needs approval on its current head. Automatic merge and failure overrides are disabled.',
+        ].join('\n');
+
     return (
         `## Temporary dependency candidate — DO NOT MERGE OR RELEASE\n\n` +
         `Train: \`${plan.id}\`. CLI baseline: \`${plan.cli.sha}\`.\n\n` +

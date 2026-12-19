@@ -4,7 +4,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {isDeepStrictEqual} = require('node:util');
-const {OWNER, SHA, github, buildOrder, write} = require('./common');
+const {OWNER, SHA, github, pages, buildOrder, write} = require('./common');
 const {fetchCheckRuns, fetchRequiredChecks, deriveChecksGreen} = require('../auto-merge');
 const {groupRisk, riskWeight} = require('./risk');
 const {requireDeepProfile} = require('./deep-profile');
@@ -42,8 +42,20 @@ async function readVerifiedCandidate(number, request, token, readChecks = fetchC
         readChecks(token, OWNER, 'cli', candidate.sha),
     ]);
     const verified = verifiedVerdict(checks.check_runs, candidate, planBytes, proofBytes, options);
-    if (options?.automaticChecks) {
-        const required = await options.automaticChecks(token, OWNER, 'cli', 'master');
+    const integration = verified.plan.cohort?.integration;
+    if (integration) {
+        assert.ok(
+            !options?.automaticChecks && !options?.allowDocumentFailure,
+            'Manual integration requires a successful check and a manual operator',
+        );
+        assert.equal(pr.state, 'open');
+    }
+    if (options?.automaticChecks || integration) {
+        const required = await (
+            options?.automaticChecks ||
+            options?.integrationChecks ||
+            fetchRequiredChecks
+        )(token, OWNER, 'cli', 'master');
         assert.ok(required.length, 'Missing CLI required checks');
         // CLI always runs Dependency Review, even where it is not a required status.
         assert.ok(
@@ -57,7 +69,7 @@ async function readVerifiedCandidate(number, request, token, readChecks = fetchC
         );
     }
     assert.ok(
-        verified.plan.schema === 2 && verified.plan.cohort?.dependency,
+        verified.plan.schema === 2 && (verified.plan.cohort?.dependency || integration),
         'The merge entrypoint requires a complete coordinated dependency group',
     );
     assert.equal(pr.head.ref, `codex/dependency-candidate-${verified.plan.id}`);
@@ -129,9 +141,12 @@ async function sourceReady(item, request, token, evidence, operator, plan) {
     assert.equal(pr.base.ref, 'master');
     assert.equal(pr.head.sha, item.sha, `${item.repo}: source head changed`);
     const hold = await readSourceHold(item.repo, pr, request);
+    if (plan.cohort.integration) assert.ok(!hold, item.repo + ': held');
     if (hold) assertNotHeld(plan.cohort.dependency, [hold]);
     const prepared =
-        isPreparedSource(pr) && pr.head.ref === preparedBranch(plan.cohort.dependency)
+        plan.cohort.dependency &&
+        isPreparedSource(pr) &&
+        pr.head.ref === preparedBranch(plan.cohort.dependency)
             ? {prepared: true}
             : {};
     if (pr.merged === true) {
@@ -154,6 +169,25 @@ async function sourceReady(item, request, token, evidence, operator, plan) {
         };
     }
     await verifyOpenSource(item, pr, request, token, evidence, plan.metapackageSha);
+    if (plan.cohort.integration) {
+        const reviews = await pages(prefix + '/pulls/' + item.number + '/reviews', request);
+        const latest = new Map();
+        for (const review of reviews) {
+            if (
+                review.user?.type === 'User' &&
+                ![pr.user.login, 'diplodoc-bot', 'yc-ui-bot'].includes(review.user.login) &&
+                ['MEMBER', 'OWNER', 'COLLABORATOR'].includes(review.author_association) &&
+                ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)
+            )
+                latest.set(review.user.login, review);
+        }
+        assert.ok(
+            [...latest.values()].some(
+                (review) => review.state === 'APPROVED' && review.commit_id === item.sha,
+            ),
+            item.repo + ': missing exact human approval',
+        );
+    }
     if (operator?.automatic) {
         assert.ok(
             await hasExactApproval(
@@ -178,7 +212,8 @@ async function sourceReady(item, request, token, evidence, operator, plan) {
     assert.equal(state?.headRefOid, item.sha);
     assert.equal(state?.baseRefOid, item.baseSha);
     assert.ok(
-        state.reviewDecision === 'APPROVED' || state.reviewDecision === null,
+        state.reviewDecision === 'APPROVED' ||
+            (!plan.cohort.integration && state.reviewDecision === null),
         `${item.repo}: required review is missing`,
     );
     assert.equal(state.mergeStateStatus, 'CLEAN', `${item.repo}: GitHub merge gate is not green`);
@@ -251,6 +286,7 @@ async function mergeTrain(
     const evidenceToken = env.GH_READ_TOKEN || env.GH_TOKEN;
     const verificationOptions = {
         allowDocumentFailure: acceptsDocumentFailure(env),
+        integrationChecks: evidence.fetchRequiredChecks,
         automaticChecks: env.AUTOMATIC_CHECK_ID ? evidence.fetchRequiredChecks : undefined,
     };
     const verified = await readVerifiedCandidate(

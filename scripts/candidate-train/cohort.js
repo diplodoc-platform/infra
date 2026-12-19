@@ -93,18 +93,40 @@ function declares(manifest, name) {
     return DEPENDENCY_SECTIONS.some((section) => Object.hasOwn(manifest[section] || {}, name));
 }
 
+// The check button signs off on the displayed heads and bases, never on a moving PR.
+function integrationRequests(value) {
+    const pins = new Map();
+    const refs = String(value || '')
+        .split(',')
+        .map((entry) => {
+            const match = /^([a-z0-9-]+)#([1-9][0-9]*)@([a-f0-9]{40}):([a-f0-9]{40})$/.exec(
+                entry.trim(),
+            );
+            assert.ok(match, 'Expected repo#PR@headSHA:baseSHA');
+            assert.notEqual(match[1], 'infra');
+            pins.set(match[1], {head: match[3], base: match[4]});
+            return match[1] + '#' + match[2];
+        });
+    return {requests: parseCohort(refs.join(',')), pins};
+}
+
 function validateCohort(plan) {
     const {cohort, selected, graph} = plan;
     assert.ok(cohort && typeof cohort === 'object' && !Array.isArray(cohort));
     assert.deepEqual(
         Object.keys(cohort).sort(),
         [
+            ...(cohort.integration === true ? ['integration'] : []),
             ...(cohort.dependency ? ['dependency'] : []),
             ...(cohort.baseline ? ['baseline'] : []),
             ...(cohort.companions ? ['companions'] : []),
             'requests',
         ].sort(),
     );
+    if (cohort.integration) {
+        assert.deepEqual(Object.keys(cohort).sort(), ['integration', 'requests']);
+        assert.ok(!selected.some((node) => node.repo === 'infra'));
+    }
     const requests = parseCohort(
         cohort.requests.map(({repo, number}) => `${repo}#${number}`).join(','),
     );
@@ -175,6 +197,7 @@ function sharedDependenciesFor(plan, repo) {
 }
 
 module.exports = {
+    integrationRequests,
     sharedDependenciesFor,
     dependencyTargets,
     validateDependencyTargets,

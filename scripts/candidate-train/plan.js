@@ -126,8 +126,16 @@ function assess(
     oldLock,
     newLock,
     registry,
-    {manual = false, dependency = '', maxRisk = 'low', reconciled = false} = {},
+    {
+        manual = false,
+        integration = false,
+        inspect = false,
+        dependency = '',
+        maxRisk = 'low',
+        reconciled = false,
+    } = {},
 ) {
+    assert.ok(!integration || manual);
     const prepared = isPreparedSource(pr);
     if (!manual)
         assert.ok(
@@ -135,17 +143,19 @@ function assess(
             'Unexpected source author',
         );
     assert.equal(pr.state, 'open');
-    assert.equal(pr.draft, false);
+    if (!(integration && inspect))
+        assert.equal(pr.draft, false, pr.base.repo.name + '#' + pr.number + ': draft');
     assert.equal(pr.base.ref, 'master');
     assert.equal(pr.head.repo?.full_name, `${OWNER}/${pr.base.repo.name}`);
     assert.match(pr.head.sha, SHA);
     assert.ok(
         files.length > 0 &&
-            files.every(
-                (item) =>
-                    ['package.json', 'package-lock.json'].includes(item.filename) &&
-                    !['removed', 'renamed'].includes(item.status),
-            ),
+            (integration ||
+                files.every(
+                    (item) =>
+                        ['package.json', 'package-lock.json'].includes(item.filename) &&
+                        !['removed', 'renamed'].includes(item.status),
+                )),
         'Only dependency manifests/locks are supported',
     );
     const strip = (manifest) =>
@@ -197,7 +207,7 @@ function assess(
         filterEntriesForRepo(registry, pr.base.repo.name),
     );
     const changes = [...assessment.direct, ...assessment.transitive];
-    assert.ok(changes.length > 0, 'No dependency changes');
+    assert.ok(integration || changes.length > 0, 'No dependency changes');
     assertRiskAllowed(assessment.maxRisk, maxRisk);
     if (reconciled) {
         assert.ok(
@@ -247,6 +257,13 @@ async function planTrain(
     } = {},
 ) {
     const refreshed = readRefreshReceipt(env);
+    if (env.DEPENDENCY_TRAIN_SELECTION_MODE === 'integration') {
+        assert.ok(
+            !refreshed && env.DEPENDENCY_TRAIN_COHORT_PRS?.trim(),
+            'Explicit pinned integration PRs required',
+        );
+        assert.equal(env.GITHUB_REF, 'refs/heads/master');
+    }
     const cohortTarget = env.DEPENDENCY_TRAIN_COHORT_TARGET || '';
     if (cohortTarget) {
         assert.ok(
@@ -996,12 +1013,24 @@ function refreshedGroup(receipt, groups, inventory) {
 }
 
 function renderSelection(plan) {
+    if (plan.inspected)
+        return [
+            '## Manual integration blocked',
+            ...plan.blockers,
+            ...plan.inspected.map(
+                (item) => item.repo + '#' + item.number + ' ' + item.sha + ' ' + item.profile,
+            ),
+            'Build order: ' + plan.order.join(' → '),
+            '',
+        ].join('\n');
     const held = (plan.automaticGroups?.excluded || []).filter(({hold}) => hold);
     if (plan.schema === 2) {
         return [
             plan.automaticGroups
                 ? '## Automatic coordinated dependency group'
-                : '## Manual dependency cohort',
+                : plan.cohort.integration
+                  ? '## Manual integration (no automatic merge)'
+                  : '## Manual dependency cohort',
             '',
             `${plan.selected.length} exact source PRs; the group is indivisible and is **not yet verified**.`,
             ...(plan.cohort.dependency
@@ -1133,7 +1162,12 @@ async function select(env, mode) {
             fs.appendFileSync(env.GITHUB_OUTPUT, 'selected=0\nattempts=0\n');
             return;
         }
-        const plan = validatePlan(read('train-plan.json'));
+        const discovery = read('train-plan.json');
+        if (env.DEPENDENCY_TRAIN_INTEGRATION_DRY_RUN === 'true' && discovery.inspected) {
+            fs.appendFileSync(env.GITHUB_OUTPUT, 'selected=0\nattempts=0\n');
+            return;
+        }
+        const plan = validatePlan(discovery);
         let attempts = 1;
         while (attempts < MAX_GROUP_ATTEMPTS && fs.existsSync(`train-plan-${attempts}.json`))
             attempts++;

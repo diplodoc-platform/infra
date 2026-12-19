@@ -508,4 +508,31 @@ function assertSameLockedTree(expected, expectedRoot, actual, actualRoot) {
     return true;
 }
 
-module.exports = {assertDependencyDelta, assertSourceBaselines, assertSameLockedTree};
+// Report all unselected consumers before spending time on external comparisons.
+// This never replaces the full locked-tree comparison during build and publication.
+function integrationDrift(plan, lock) {
+    const baseline = contexts(lock);
+    const problems = [];
+    for (const {repo, manifest} of runtimeArtifacts(plan)) {
+        if (plan.selected.some((node) => node.repo === repo)) continue;
+        const versions = new Set(
+            [...(baseline.get(manifest.name) || [])].map((key) => lock.packages[key].version),
+        );
+        if (versions.size !== 1 || !versions.has(manifest.version))
+            problems.push(
+                repo +
+                    ': CLI ' +
+                    ([...versions].join(', ') || 'absent') +
+                    ', workspace ' +
+                    manifest.version,
+            );
+    }
+    return problems;
+}
+
+module.exports = {
+    integrationDrift,
+    assertDependencyDelta,
+    assertSourceBaselines,
+    assertSameLockedTree,
+};

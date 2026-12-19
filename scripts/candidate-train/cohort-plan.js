@@ -4,10 +4,18 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const yaml = require('js-yaml');
 const {OWNER, SHA, fileAt, pages, planId, validatePlan, buildOrder} = require('./common');
-const {parseCohort, PACKAGE, declares, validateDependencyTargets} = require('./cohort');
+const {
+    integrationRequests,
+    parseCohort,
+    PACKAGE,
+    declares,
+    validateDependencyTargets,
+} = require('./cohort');
 const {repositoryTargets} = require('./waves');
 const {deriveChecksGreen} = require('../auto-merge');
 const {groupRisk} = require('./risk');
+const {runtimeArtifacts} = require('./artifacts');
+const {integrationDrift} = require('./dependency-delta');
 const {requireDeepProfile} = require('./deep-profile');
 const {parseManualTestpackRuns, verifyManualTestpack} = require('./manual-testpack');
 const {MAX_EXTRA_DEPENDENCIES, reconciliationSeed} = require('./reconcile-lock');
@@ -41,7 +49,18 @@ async function planCohort(
         1,
         'A cohort is indivisible, not a wave number',
     );
-    const requests = parseCohort(env.DEPENDENCY_TRAIN_COHORT_PRS);
+    const integration = env.DEPENDENCY_TRAIN_SELECTION_MODE === 'integration';
+    const {requests, pins} = integration
+        ? integrationRequests(env.DEPENDENCY_TRAIN_COHORT_PRS)
+        : {requests: parseCohort(env.DEPENDENCY_TRAIN_COHORT_PRS)};
+    if (integration)
+        assert.ok(
+            !automatic &&
+                !env.DEPENDENCY_TRAIN_COHORT_DEPENDENCY?.trim() &&
+                !baseline.length &&
+                !linkedDependency &&
+                !transitive,
+        );
     assert.ok(
         !automatic || !env.DEPENDENCY_TRAIN_TESTPACK_RUNS?.trim(),
         'Testpack runs require an explicit manual cohort',
@@ -79,6 +98,9 @@ async function planCohort(
     );
     const registry = yaml.load(fs.readFileSync('dependency-policy.yml', 'utf8')).entries;
     const selected = [];
+    const inspect = integration && env.DEPENDENCY_TRAIN_INTEGRATION_DRY_RUN === 'true';
+    const blockers = [];
+    const missing = [];
     const versions = new Set();
     const additional = new Set();
     let cliLock;
@@ -86,6 +108,18 @@ async function planCohort(
         const prefix = `/repos/${OWNER}/${repo}`;
         const pr = await request(`${prefix}/pulls/${number}`);
         assert.equal(pr.number, number);
+        if (integration) {
+            assert.deepEqual(
+                pins.get(repo),
+                {head: pr.head.sha, base: pr.base.sha},
+                repo + '#' + number + ': selection changed',
+            );
+            assert.equal(pr.base.repo.full_name, OWNER + '/' + repo);
+            assert.ok(
+                !pr.labels?.some((label) => label.name === 'dependency-train:hold'),
+                repo + ': held',
+            );
+        }
         assert.equal(pr.base.repo.name, repo);
         assert.equal(
             pr.base.sha,
@@ -120,6 +154,7 @@ async function planCohort(
                 'More than five additional dependencies in the group',
             );
         }
+        if (inspect && pr.draft) blockers.push(repo + '#' + number + ': draft');
         const assessment = assess(
             pr,
             await pages(`${prefix}/pulls/${number}/files`, request),
@@ -128,7 +163,14 @@ async function planCohort(
             oldLock,
             newLock,
             registry,
-            {manual: !automatic, dependency, maxRisk: risk.maxRisk, reconciled},
+            {
+                manual: !automatic,
+                integration,
+                inspect,
+                dependency,
+                maxRisk: risk.maxRisk,
+                reconciled,
+            },
         );
         const node = graph.find((item) => item.repo === repo);
         assert.equal(
@@ -171,7 +213,18 @@ async function planCohort(
                 {id: runId},
                 request,
             );
-        } else await requireDeepProfile(item, checks, request);
+        } else {
+            try {
+                await requireDeepProfile(item, checks, request);
+            } catch (error) {
+                if (!inspect || !(error instanceof assert.AssertionError)) throw error;
+                if (pr.user.login !== 'dependabot[bot]')
+                    missing.push({repo, number, sha: item.sha, profile: item.profile});
+                blockers.push(
+                    repo + '#' + number + ': missing verified ' + item.profile + ' evidence',
+                );
+            }
+        }
         selected.push(item);
     }
     if (risk.exact)
@@ -185,6 +238,7 @@ async function planCohort(
         'Cohort sources lock different versions of the shared dependency',
     );
     const cohort = {
+        ...(integration ? {integration: true} : {}),
         requests,
         ...(transitive ? {companions: requests.map(({repo}) => repo).sort()} : {}),
         ...(dependency
@@ -225,7 +279,25 @@ async function planCohort(
     };
     plan.id = planId(plan);
     validatePlan(plan);
-    buildOrder(graph, selected);
+    const order = buildOrder(graph, selected);
+    if (
+        integration &&
+        runtimeArtifacts(plan).some((node) => !selected.some((item) => item.repo === node.repo))
+    ) {
+        const lock = JSON.parse(await fileAt('cli', cli.sha, 'package-lock.json', request));
+        const drift = integrationDrift(plan, lock);
+        if (!inspect) assert.equal(drift.length, 0, drift.join('; '));
+        blockers.push(...drift);
+    }
+    // Diagnostic records are deliberately not train plans and have no publishable ID.
+    if (blockers.length)
+        return {
+            selected: [],
+            inspected: selected,
+            blockers,
+            missing,
+            order: order.map((node) => node.repo),
+        };
     return plan;
 }
 
