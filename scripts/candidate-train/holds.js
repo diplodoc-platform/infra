@@ -74,6 +74,7 @@ async function assertSourcesNotHeld(plan, sources, request) {
 }
 
 module.exports = {
+    HOLD_LABEL,
     assertNotHeld,
     assertSourcesNotHeld,
     holdMessage,

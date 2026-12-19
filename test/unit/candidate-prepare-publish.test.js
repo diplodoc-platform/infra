@@ -352,6 +352,23 @@ test('prepared PRs in Liquid and OpenAPI require their exact reviewed workflow t
     }
 });
 
+test('Client and Mermaid preparation requires the reviewed shared tree on the exact base', async () => {
+    const shaOfTree = 'fdceeb352d5ec48e8a3c37b6b5f14224aa5b69f9';
+    for (const repo of ['client', 'mermaid-extension']) {
+        const check = (tree, truncated = false) =>
+            assertPreparedCI(repo, sha('a'), async (route) => {
+                assert.equal(
+                    route,
+                    '/repos/diplodoc-platform/' + repo + '/git/trees/' + sha('a') + '?recursive=1',
+                );
+                return {truncated, tree: [{path: '.github/workflows', type: 'tree', sha: tree}]};
+            });
+        await check(shaOfTree);
+        await assert.rejects(check(sha('b')), /workflow tree differs/);
+        await assert.rejects(check(shaOfTree, true), /cannot verify/);
+    }
+});
+
 test('accepts the current and distribution trees for Components and Transform', async () => {
     const trees = {
         components: [
