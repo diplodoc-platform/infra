@@ -7,12 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       selection_mode:
-        description: 'Coordinated groups, or the legacy independent wave selector'
+        description: 'Automatic cohort, legacy wave or pinned manual integration'
         type: choice
-        options: [cohort, wave]
+        options: [cohort, wave, integration]
         default: cohort
       cohort_prs:
-        description: 'Manual indivisible group: repo#PR,repo#PR; one PR per supported repository'
+        description: 'Comma-separated repo#PR (integration requires repo#PR@headSHA:baseSHA)'
         type: string
         default: ''
       cohort_dependency:
@@ -66,6 +66,7 @@ env:
   DEPENDENCY_TRAIN_REPOSITORIES: ${{ inputs.repositories || vars.DEPENDENCY_TRAIN_REPOSITORIES }}
   DEPENDENCY_TRAIN_RISK_LEVEL: ${{ inputs.risk_level || 'auto' }}
   DEPENDENCY_TRAIN_MAX_RISK: ${{ vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}
+  DEPENDENCY_TRAIN_INTEGRATION_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
   DEPENDENCY_TRAIN_SELECTION_MODE: ${{ github.event_name == 'schedule' && 'cohort' || inputs.selection_mode || 'cohort' }}
   DEPENDENCY_TRAIN_PR_NUMBER: ${{ inputs.pr_number || '0' }}
   DEPENDENCY_TRAIN_WAVE: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.wave) || '1' }}
@@ -114,10 +115,46 @@ jobs:
           DEPENDENCY_TRAIN_PROPOSAL_TARGET: ${{ inputs.proposal_target }}
         run: node scripts/candidate-train/direct-cli.js
 
-  discover:
+  integration-comparisons:
     if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.repositories != 'cli') ||
-      (github.event_name == 'schedule' && vars.DEPENDENCY_CANDIDATE_TRAIN_ENABLED == 'true' && vars.DEPENDENCY_TRAIN_AUTOMATIC_GROUPS_ENABLED == 'true')
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'diplodoc-platform/infra' && inputs.selection_mode == 'integration' && inputs.dry_run == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 85
+    outputs:
+      runs: ${{ steps.comparisons.outputs.runs }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: diplodoc-platform/setup-node-action@v1
+        with:
+          node-version: ${{ vars.NODE_VERSION || '24' }}
+          cache: ''
+          run-install: 'false'
+      - run: npm ci --ignore-scripts
+      - name: Authorize manual comparisons on Testpack only
+        uses: actions/create-github-app-token@v3
+        id: testpack
+        with:
+          app-id: ${{ secrets.INFRA_APP_ID }}
+          private-key: ${{ secrets.INFRA_APP_PRIVATE_KEY }}
+          owner: diplodoc-platform
+          repositories: testpack
+          permission-actions: write
+      - name: Prepare missing trusted comparisons for the pinned selection
+        id: comparisons
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTPACK_TOKEN: ${{ steps.testpack.outputs.token }}
+        run: node scripts/candidate-train/integration-testpack.js
+
+  discover:
+    needs: integration-comparisons
+    if: >-
+      !cancelled() && (needs['integration-comparisons'].result == 'success' || needs['integration-comparisons'].result == 'skipped') &&
+      ((github.event_name == 'workflow_dispatch' && inputs.repositories != 'cli') ||
+      (github.event_name == 'schedule' && vars.DEPENDENCY_CANDIDATE_TRAIN_ENABLED == 'true' && vars.DEPENDENCY_TRAIN_AUTOMATIC_GROUPS_ENABLED == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -146,6 +183,7 @@ jobs:
       - name: Select immutable Dependabot candidates (data only)
         id: plan
         env:
+          DEPENDENCY_TRAIN_TESTPACK_RUNS: ${{ needs['integration-comparisons'].outputs.runs || inputs.testpack_runs || '' }}
           GH_TOKEN: ${{ github.token }}
         run: node scripts/candidate-train/plan.js
       - name: Propose the minimum complete dependency group

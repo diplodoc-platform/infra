@@ -5,6 +5,35 @@ It does not access private CI/review APIs, hold internal OAuth credentials, send
 notifications, read private document checks or publish npm packages. The separate verified merge
 workflow consumes a public exact-train verdict from the trusted verifier App.
 
+## Manual CLI integration
+
+In a supported source PR, comment `/add-to-candidate client#530 liquid#65`.
+The command includes the current PR. A space, comma or line break separates references.
+Full GitHub PR links in this organization work too. Each operator owns one selection
+with at most one PR per repository. Use `/remove-from-candidate` on a source to remove
+it, or `/clear-candidate` to reset the list. Repeat the add command to refresh all pins.
+
+Open the latest check linked by the bot and press **Запустить проверку**. Only its
+owner may start it. The app checks write access in infra, CLI and every source.
+Drafts can be listed. Mark them ready and refresh the list before starting.
+The workflow accepts `selection_mode=integration` with a comma-separated
+`cohort_prs=repo#PR@headSHA:baseSHA,...`. Both revisions use all 40 hex digits.
+Run on master. Dry-run is read-only and shows blockers without issuing a candidate.
+
+Functional changes may accompany dependency changes. The supported build graph,
+dependency policy, risk ceiling, holds and exact CI still apply. The live path
+can dispatch missing manual Testpack comparisons through the infra App with
+Actions write access to Testpack. It verifies the returned runs against the pinned
+Testpack revision, source and base, metapackage and profile. Unselected consumers
+must match the CLI baseline. This mode never expands the selection or replaces
+another active candidate.
+
+After a successful Internal Check, use **Preview candidates** and **Merge candidates**.
+The merge checks required CI including CLI Dependency Review, current human approvals,
+operator rights and exact source revisions. No automatic approval, automatic merge or
+document failure override applies. Merge affects sources only. A multi-repository
+merge can stop partway through if a repository changes.
+
 ## Supported repositories and waves
 
 `DEPENDENCY_TRAIN_REPOSITORIES=all` inventories registered packages under

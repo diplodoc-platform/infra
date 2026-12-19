@@ -210,6 +210,10 @@ async function inspectBaselines(plan, request, maxRisk) {
         maxRisk,
     });
     assert.ok(
+        !plan.cohort?.integration || !proposals.length,
+        'Manual selection requires prior baseline alignment',
+    );
+    assert.ok(
         !transitiveGroup(plan) || !proposals.length,
         'Transitive groups require a separately aligned CLI baseline',
     );

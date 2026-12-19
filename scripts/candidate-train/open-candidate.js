@@ -57,6 +57,8 @@ async function staleCandidate(pr, plan, request, receipt) {
     );
 
     if (
+        old.cohort?.integration ||
+        plan.cohort?.integration ||
         old.cli.sha === plan.cli.sha ||
         old.schema !== plan.schema ||
         !isDeepStrictEqual(old.cohort?.dependency, plan.cohort?.dependency) ||

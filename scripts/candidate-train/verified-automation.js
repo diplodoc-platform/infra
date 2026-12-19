@@ -12,6 +12,7 @@ const {
 } = require('./reconcile-lock');
 
 function automaticMergeAllowed(env, plan) {
+    if (plan.cohort?.integration) return false;
     if (env.DEPENDENCY_TRAIN_AUTOMERGE_ENABLED !== 'true') return false;
     const risk = riskWeight(groupRisk(plan.selected));
     return (

@@ -40,6 +40,7 @@ async function verifiedApproval(env, request, evidence) {
     assert.equal(verified.candidate.sha, env.CANDIDATE_SHA);
     assert.equal(verified.checkId, checkId, 'Internal Check was superseded');
 
+    assert.ok(!verified.plan.cohort?.integration, 'Manual integration requires human reviews');
     assertApprovalScope(env, verified.plan);
     assert.ok(
         riskWeight(groupRisk(verified.plan.selected)) <=
