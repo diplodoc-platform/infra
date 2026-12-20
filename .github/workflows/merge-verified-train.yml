@@ -69,6 +69,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
+      snapshot: ${{ steps.preview.outputs.snapshot }}
       repositories: ${{ steps.preview.outputs.repositories }}
       train-id: ${{ steps.preview.outputs.train-id }}
       read-repositories: ${{ steps.inventory.outputs.read-repositories }}
@@ -137,6 +138,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
+      snapshot: ${{ steps.merge.outputs.snapshot }}
       candidate-sha: ${{ steps.merge.outputs.candidate-sha }}
     steps:
       - uses: actions/checkout@v5
@@ -187,6 +189,35 @@ jobs:
           path: merge-progress.json
           retention-days: 90
           if-no-files-found: error
+
+  source-status:
+    needs: [preview, merge]
+    if: >-
+      always() && !cancelled() &&
+      github.repository == 'diplodoc-platform/infra' && github.ref == 'refs/heads/master' &&
+      (needs.merge.outputs.snapshot != '' || needs.preview.outputs.snapshot != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/create-github-app-token@v3
+        id: reporter
+        with:
+          app-id: ${{ secrets.INFRA_APP_ID }}
+          private-key: ${{ secrets.INFRA_APP_PRIVATE_KEY }}
+          owner: diplodoc-platform
+          repositories: cli
+          permission-pull-requests: write
+      - name: Report source blockers on the temporary CLI PR
+        env:
+          GH_TOKEN: ${{ steps.reporter.outputs.token }}
+          CANDIDATE_PR: ${{ inputs.candidate_pr }}
+          SOURCE_SNAPSHOT: ${{ needs.merge.outputs.snapshot || needs.preview.outputs.snapshot }}
+        run: node scripts/candidate-train/source-status.js
 
   dispatch-submodules:
     needs: merge

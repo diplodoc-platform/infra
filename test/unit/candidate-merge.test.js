@@ -876,6 +876,23 @@ test('manual dispatch and the approval caller share a scoped read-only preview a
             'inputs.confirm_train_id == needs.preview.outputs.train-id',
         ),
     );
+    const status = workflow.jobs['source-status'];
+    assert.deepEqual(status.needs, ['preview', 'merge']);
+    assert.match(status.if, /always\(\)/);
+    assert.match(status.if, /refs\/heads\/master/);
+    const reporter = status.steps.find((step) => step.id === 'reporter');
+    assert.equal(reporter.with.repositories, 'cli');
+    assert.equal(reporter.with['permission-pull-requests'], 'write');
+    assert.equal(reporter.with['permission-contents'], undefined);
+    assert.equal(
+        status.steps.at(-1).env.SOURCE_SNAPSHOT,
+        '${{ needs.merge.outputs.snapshot || needs.preview.outputs.snapshot }}',
+    );
+    for (const job of ['preview', 'merge'])
+        assert.equal(
+            workflow.jobs[job].outputs.snapshot,
+            '${{ steps.' + job + '.outputs.snapshot }}',
+        );
     assert.equal(workflow.concurrency.group, 'dependency-candidate-train');
     const token = workflow.jobs.merge.steps.find((step) => step.id === 'app');
     assert.equal(token.with.repositories, '${{ needs.preview.outputs.repositories }}');

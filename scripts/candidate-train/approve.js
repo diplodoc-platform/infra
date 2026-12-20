@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const {appendFileSync} = require('node:fs');
 const {OWNER, SHA, github, pages, fileAt} = require('./common');
+const {reviewRows, updateStatus} = require('./source-status');
 const {BOT, isPreparedSource, assertTransitiveSource} = require('./prepare-policy');
 const {
     automaticMergeAllowed,
@@ -234,6 +235,27 @@ async function main(mode, env) {
         : undefined;
     const result = await approveVerified(env, request, botRequest, undefined, appRequest);
     if (botRequest) {
+        try {
+            const plan = await verifiedApproval(env, request, {
+                fetchCheckRuns,
+                fetchRequiredChecks,
+            });
+            await updateStatus(
+                {
+                    phase: 'Approval',
+                    number: Number(env.CANDIDATE_PR),
+                    sha: env.CANDIDATE_SHA,
+                    trainId: plan.id,
+                    rows: await reviewRows(plan.selected, request),
+                },
+                botRequest,
+                env,
+            );
+        } catch {
+            console.warn(
+                '::warning::Could not refresh the CLI candidate description after approval',
+            );
+        }
         appendFileSync(
             env.GITHUB_STEP_SUMMARY,
             result

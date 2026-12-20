@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
+const {reviewRows, statusBlock} = require('./source-status');
 const {transitiveGroup} = require('./transitive');
 const {
     OWNER,
@@ -293,25 +294,12 @@ async function revalidateSources(plan, env, request = github, evidence) {
     }
 }
 
-function candidateBody(plan, runUrl) {
+function candidateBody(plan, runUrl, rows = plan.selected) {
     if (plan.cohort?.integration)
         return [
             '## Manual CLI integration — DO NOT MERGE OR RELEASE',
             'Train ' + plan.id + ' · [Preparation](' + runUrl + ')',
-            '<!-- dependency-train:source-status:start -->',
-            ...plan.selected.map(
-                (item) =>
-                    '- ' +
-                    OWNER +
-                    '/' +
-                    item.repo +
-                    '#' +
-                    item.number +
-                    ' · ' +
-                    item.sha +
-                    ' · CI passed at selection',
-            ),
-            '<!-- dependency-train:source-status:end -->',
+            statusBlock(rows),
             'After successful verification use Preview candidates, then Merge candidates. Each source needs approval on its current head. Automatic merge and failure overrides are disabled.',
         ].join('\n');
 
@@ -326,21 +314,11 @@ function candidateBody(plan, runUrl) {
         `## Temporary dependency candidate — DO NOT MERGE OR RELEASE\n\n` +
         `Train: \`${plan.id}\`. CLI baseline: \`${plan.cli.sha}\`.\n\n` +
         batch +
-        `<!-- dependency-train:source-status:start -->\n` +
-        plan.selected
-            .map(
-                (item) =>
-                    `- ${OWNER}/${item.repo}#${item.number}: \`${item.sha}\` — ✅ CI at preparation`,
-            )
-            .join('\n') +
-        `\n<!-- dependency-train:source-status:end -->` +
+        statusBlock(rows) +
         `\n\nLocal archives contain unpublished package builds; scoped overrides carry their locked runtime versions. ` +
         `Affected consumers, including client assets where needed, are rebuilt. ` +
         `Installed-resolution evidence is in \`dependency-train/proof.json\`.\n\n` +
-        `Target: ready for the operator by **08:00 Europe/Moscow**. ` +
-        `The candidate-only Internal check verifies this exact SHA and prepares the downstream PR; document CI still needs manual start. ` +
-        `Internal observation and existing notifications belong to the private operations system. ` +
-        `Preparation is NOT successful document verification.\n\n` +
+        `Preparation is NOT successful document verification. Check the Internal Check on this exact CLI commit.\n\n` +
         `[Preparation](${runUrl}). Hand off this exact PR/SHA and tooling SHA to the internal observer. ` +
         `Missing, skipped, stale or failed checks are not success. After a trusted exact-train verdict, use the separate Merge Verified Dependency Train workflow to preview and explicitly merge approved source PRs. This CLI candidate must never be merged or released.\n`
     );
@@ -556,7 +534,7 @@ async function publish(plan, directory, env = process.env, request = github) {
             base: 'master',
             draft: false,
             title: `chore(deps): temporary candidate train ${plan.id} — DO NOT MERGE`,
-            body: candidateBody(plan, env.TRAIN_RUN_URL),
+            body: candidateBody(plan, env.TRAIN_RUN_URL, await reviewRows(plan.selected, request)),
         },
     });
     assertCandidatePr(pr, branch, commit.sha);

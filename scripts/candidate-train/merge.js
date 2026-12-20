@@ -4,6 +4,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {isDeepStrictEqual} = require('node:util');
+const {mergeSnapshot} = require('./source-status');
 const {sourceDependency} = require('./cohort');
 const {OWNER, SHA, github, pages, buildOrder, write} = require('./common');
 const {fetchCheckRuns, fetchRequiredChecks, deriveChecksGreen} = require('../auto-merge');
@@ -211,14 +212,24 @@ async function sourceReady(item, request, token, evidence, operator, plan) {
     assert.ok(!review.errors?.length, 'Review state is unavailable');
     const repository = review.data?.repository;
     const state = repository?.pullRequest;
-    assert.equal(state?.headRefOid, item.sha);
-    assert.equal(state?.baseRefOid, item.baseSha);
+    assert.equal(state?.headRefOid, item.sha, `${item.repo}: source head changed`);
+    assert.equal(state?.baseRefOid, item.baseSha, `${item.repo}: source base changed`);
     assert.ok(
         state.reviewDecision === 'APPROVED' ||
             (!plan.cohort.integration && state.reviewDecision === null),
-        `${item.repo}: required review is missing`,
+        state.reviewDecision === 'CHANGES_REQUESTED'
+            ? `${item.repo}: changes requested`
+            : state.reviewDecision === undefined
+              ? `${item.repo}: review unavailable`
+              : `${item.repo}: required review is missing`,
     );
-    assert.equal(state.mergeStateStatus, 'CLEAN', `${item.repo}: GitHub merge gate is not green`);
+    assert.equal(
+        state.mergeStateStatus,
+        'CLEAN',
+        state.mergeStateStatus === 'DIRTY'
+            ? `${item.repo}: merge conflict`
+            : `${item.repo}: GitHub merge gate is not green`,
+    );
     const mergeMethod = await selectMergeMethod(item.repo, repository, request);
     const source = {
         repo: item.repo,
@@ -261,6 +272,9 @@ function reportAnnotation(report, error, env = process.env) {
             : {}),
         ...(error ? {reason: shortReason(error)} : {}),
     };
+    if (report && env.GITHUB_OUTPUT) {
+        fs.appendFileSync(env.GITHUB_OUTPUT, `snapshot=${JSON.stringify(mergeSnapshot(report))}\n`);
+    }
     const wire = JSON.stringify(data)
         .replaceAll('%', '%25')
         .replaceAll('\r', '%0D')
@@ -405,11 +419,20 @@ async function mergeTrain(
             const base = await request(`${prefix}/branches/master`);
             assert.equal(base.commit.sha, item.baseSha, `${item.repo}: source base changed`);
 
-            const result = await request(`${prefix}/pulls/${item.number}/merge`, {
-                method: 'PUT',
-                body: {sha: item.sha, merge_method: target.mergeMethod},
-            });
-            assert.equal(result.merged, true, `${item.repo}: merge was refused`);
+            let result;
+            try {
+                result = await request(`${prefix}/pulls/${item.number}/merge`, {
+                    method: 'PUT',
+                    body: {sha: item.sha, merge_method: target.mergeMethod},
+                });
+                assert.equal(result.merged, true, `${item.repo}: merge was refused`);
+            } catch (error) {
+                Object.assign(readinessByRepo.get(item.repo), {
+                    status: 'blocked',
+                    reason: 'source merge failed',
+                });
+                throw error;
+            }
             Object.assign(row, {merged: true, commit: result.sha, mergeMethod: target.mergeMethod});
             readinessByRepo.get(item.repo).status = 'merged';
             save(report);

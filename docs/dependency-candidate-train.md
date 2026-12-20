@@ -425,6 +425,21 @@ repositories remains governed by the repository's existing branch rules.
 Viewer publishes the merge preflight result for each source and the first
 reason the operation stopped, keeping its link to the exact workflow run.
 
+## Source status on the temporary CLI PR
+
+The source table shows CI at selection separately from the last review or merge
+check. Preparation and approval read GitHub's review decision for the frozen
+head and base. An approved review alone never marks a source ready. A missing
+required approval can include a CODEOWNER review even when another account
+has already approved.
+
+Use **Preview candidates** to refresh the snapshot after a manual review.
+Preview and merge report each source's first blocker and link to the run.
+The preview itself stays read-only. A separate reporter can edit only the
+marked section of the matching temporary CLI PR using a CLI-scoped token.
+A reporting failure cannot authorize or prevent a merge. Every live attempt
+checks the entire group again.
+
 ## Buttons and slash command on the temporary CLI PR
 
 After a coordinated candidate gets the trusted exact-train verdict, its check offers
