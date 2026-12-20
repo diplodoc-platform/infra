@@ -12,8 +12,8 @@ const {
     preparation,
     validatePreparedLock,
     assertUnregisteredPin,
-    BOT,
 } = require('./prepare-policy');
+const {APP_RECONCILE_AUTHOR, APP_RECONCILE_AUTHOR_ID} = require('./reconcile-lock');
 const {assess} = require('./plan');
 
 function npm(directory, args, run = execFileSync) {
@@ -77,10 +77,10 @@ function validateProposal(
     // Use the same review rules that Morning applies to the actual source PR.
     return assess(
         {
-            user: {login: BOT},
+            user: {login: APP_RECONCILE_AUTHOR, id: APP_RECONCILE_AUTHOR_ID},
             state: 'open',
             draft: false,
-            base: {ref: 'master', repo: {name: repo}},
+            base: {ref: 'master', repo: {name: repo, full_name: `${OWNER}/${repo}`}},
             head: {
                 ref: preparedBranch(group.dependency),
                 repo: {full_name: `${OWNER}/${repo}`},

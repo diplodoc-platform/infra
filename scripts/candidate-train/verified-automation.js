@@ -51,11 +51,12 @@ function authorizeAutomaticMerge(env, {plan, candidate, checkId, verdict}) {
 }
 
 function reviewerFor(pr) {
-    if (isPreparedSource(pr)) return APP_RECONCILE_AUTHOR;
+    // Existing bot-authored groups still require the independent App review.
+    if (isPreparedSource(pr)) return pr.user.login === BOT ? APP_RECONCILE_AUTHOR : BOT;
     assert.ok(
         (pr.user?.login === APP_RECONCILE_AUTHOR && reconciliationSeed(pr)) ||
             (pr.user?.login === 'dependabot[bot]' && pr.head.ref.startsWith('dependabot/')),
-        'The pilot only approves native Dependabot PRs or trusted App reconciliation PRs',
+        'Expected a verified prepared PR, native Dependabot PR or trusted App reconciliation PR',
     );
     return BOT;
 }

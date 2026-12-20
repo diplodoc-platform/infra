@@ -8,8 +8,8 @@ const path = require('node:path');
 const {setTimeout: delay} = require('node:timers/promises');
 const {OWNER, REPO, SHA, github, read, write} = require('./common');
 const {planTrain} = require('./plan');
-const {BOT, isPreparedSource} = require('./prepare-policy');
-const {assertPreparedCI, assertPreparedDeepCI} = require('./prepare-ci');
+const {BOT, isPreparedSource, assertPreparedCommit} = require('./prepare-policy');
+const {assertPreparedCI, assertPreparedDeepCI, assertAppPreparationCI} = require('./prepare-ci');
 const {needsDeepProfile} = require('./deep-profile');
 const {writeRefreshReceipt} = require('./refresh-receipt');
 const {preparationStatus, renderPreparationStatus} = require('./open-candidate');
@@ -128,7 +128,8 @@ async function readSource(request, source, directCli = false) {
         assert.match(source.refreshTo, SHA);
         if (source.prepared) {
             const workflows = await assertPreparedCI(source.repo, source.refreshTo, request);
-            if (needsDeepProfile(source)) assertPreparedDeepCI(source.repo, workflows);
+            if (pr.user.login !== BOT) assertAppPreparationCI(source.repo, workflows, source);
+            else if (needsDeepProfile(source)) assertPreparedDeepCI(source.repo, workflows);
         }
         assert.notEqual(source.refreshTo, source.baseSha);
         assert.ok(source.prepared || pr.head.ref.startsWith('dependabot/'));
@@ -137,11 +138,13 @@ async function readSource(request, source, directCli = false) {
         assert.match(pr.node_id, /^PR_[A-Za-z0-9_-]+$/);
         const commit = await request(`${prefix}/commits/${source.sha}`);
         assert.equal(commit.sha, source.sha);
-        assert.equal(
-            commit.author?.login,
-            source.prepared ? BOT : 'dependabot[bot]',
-            'Stale head was edited by another author',
-        );
+        if (source.prepared) assertPreparedCommit(pr, commit);
+        else
+            assert.equal(
+                commit.author?.login,
+                'dependabot[bot]',
+                'Stale head was edited by another author',
+            );
         // GitHub's server-side rebase creates an unsigned commit.
         for (const [repo, branch] of [
             [pr.base.repo.full_name, pr.base.ref],

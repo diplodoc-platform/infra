@@ -248,6 +248,73 @@ test('verified opt-in approves mixed sources independently and merges only their
     assert.equal(f.pulls.get('cli').state, 'open');
 });
 
+function preparedAppFixture() {
+    const ctx = automaticFixture();
+    ctx.f.pulls.get('beta').user = {login: 'diplodoc-app[bot]', id: 238451397};
+    return ctx;
+}
+
+test('the CODEOWNER bot approves exact App and Dependabot heads once, including companion PRs', async () => {
+    const {f, run, merge, reviews, writes} = preparedAppFixture();
+    f.plan.cohort.companions = ['beta'];
+    await run();
+    await run();
+    assert.equal(writes.length, 2);
+    for (const {repo, sha} of f.plan.selected) {
+        assert.equal(reviews.get(repo)[0].user.login, 'diplodoc-bot');
+        assert.equal(reviews.get(repo)[0].commit_id, sha);
+    }
+    assert.equal((await merge(false)).operator.automatic, true);
+    assert.equal((await merge()).complete, true);
+});
+
+test('the bot reviews verified App PRs even when merge remains manual', async () => {
+    const {env, run, scope, reviews} = preparedAppFixture();
+    env.DEPENDENCY_TRAIN_AUTOMERGE_ENABLED = 'false';
+    assert.equal((await scope()).automatic, false);
+    await run();
+    assert.equal(reviews.get('beta')[0].user.login, 'diplodoc-bot');
+});
+
+test('App groups cannot bypass source identity, exact reviews or required CODEOWNER approval', async () => {
+    for (const change of [
+        (pr) => {
+            pr.user.id = 1;
+        },
+        (pr) => {
+            pr.head.repo.full_name = 'other/beta';
+        },
+        (pr) => {
+            pr.head.ref += 'x';
+        },
+        (pr) => {
+            pr.base.ref = 'other';
+        },
+    ]) {
+        const {f, run, writes} = preparedAppFixture();
+        change(f.pulls.get('beta'));
+        await assert.rejects(run());
+        assert.deepEqual(writes, []);
+    }
+    for (const change of [
+        (ctx) => {
+            ctx.f.review = 'REVIEW_REQUIRED';
+        },
+        (ctx) => {
+            ctx.reviews.get('beta')[0].commit_id = '0'.repeat(40);
+        },
+        (ctx) => {
+            ctx.reviews.get('beta')[0].user = {login: 'diplodoc-app[bot]', id: 238451397};
+        },
+    ]) {
+        const ctx = preparedAppFixture();
+        await ctx.run();
+        change(ctx);
+        await assert.rejects(ctx.merge());
+        assert.deepEqual(ctx.f.writes, []);
+    }
+});
+
 test('merge remains manual by default and respects the lower of both ceilings', async () => {
     const {scope} = approvalFixture();
     assert.equal((await scope()).automatic, false);

@@ -204,6 +204,7 @@ jobs:
           owner: diplodoc-platform
           repositories: ${{ needs.refresh.outputs.missing }}
           permission-contents: write
+          permission-pull-requests: write
       - name: Revalidate the plan and publish one group
         id: apply
         env:
@@ -211,6 +212,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TRAIN_REFRESH_TOKEN: ${{ secrets.INFRA_APPROVER_PAT }}
           TRAIN_GROUP_APP_TOKEN: ${{ steps.app.outputs.token }}
+          TRAIN_GROUP_APP_SLUG: ${{ steps.app.outputs.app-slug }}
           DEPENDENCY_TRAIN_SELECTION_MODE: cohort
           DEPENDENCY_TRAIN_REPOSITORIES: ${{ inputs.repositories || vars.DEPENDENCY_TRAIN_REPOSITORIES }}
           DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED: ${{ vars.DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED }}

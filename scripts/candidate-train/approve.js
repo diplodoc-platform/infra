@@ -123,7 +123,7 @@ async function reviewTarget(item, plan, request, token, evidence, automatic = fa
         'A reviewer requested changes or review state is unavailable',
     );
 
-    if (prepared && !automatic) return {route, skippedSelfReview: true};
+    if (prepared && reviewer !== BOT && !automatic) return {route, skippedSelfReview: true};
     return {
         route,
         reviewer,

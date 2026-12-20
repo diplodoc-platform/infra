@@ -38,10 +38,14 @@ test('does not select deep verification from the repository name', () => {
     assert.ok(!workflowSource.includes('["cli","components","transform"]'));
 });
 
-test('only Dependabot and same-repo prepared PRs from diplodoc-bot start the deep caller', () => {
+test('only Dependabot and trusted same-repository prepared PRs start the deep caller', () => {
     const steps = workflow.jobs['dependency-risk-assessment'].steps;
     const prepared = steps.find((step) => step.id === 'prepared');
     assert.match(prepared.if, /github\.event\.pull_request\.user\.login == 'diplodoc-bot'/);
+    assert.match(
+        prepared.if,
+        /github\.event\.pull_request\.user\.login == 'diplodoc-app\[bot\]' &&\s+github\.event\.pull_request\.user\.id == 238451397/,
+    );
     assert.match(prepared.if, /github\.repository_owner == 'diplodoc-platform'/);
     assert.match(prepared.if, /github\.event\.pull_request\.base\.ref == 'master'/);
     assert.match(

@@ -6,9 +6,13 @@ const {OWNER, REPO, SHA, github, pages, fileAt, read} = require('./common');
 const {planTrain} = require('./plan');
 const {applyRefresh, refreshOptions} = require('./refresh');
 const {BOT, preparedBranch, isPreparedSource, verifyRegistryChanges} = require('./prepare-policy');
-const {assertPreparedCI, assertPreparedDeepCI} = require('./prepare-ci');
-const {MAX_EXTRA_DEPENDENCIES} = require('./reconcile-lock');
-const {needsDeepProfile} = require('./deep-profile');
+const {assertPreparedCI, assertAppPreparationCI} = require('./prepare-ci');
+const {
+    MAX_EXTRA_DEPENDENCIES,
+    isAppPull,
+    APP_RECONCILE_AUTHOR,
+    APP_RECONCILE_AUTHOR_ID,
+} = require('./reconcile-lock');
 const {assertNoCompetingPull} = require('./prepare-plan');
 const {readPolicy, canonicalInputs, validateProposal} = require('./prepare-lock');
 const {writeRefreshReceipt} = require('./refresh-receipt');
@@ -18,14 +22,7 @@ async function currentMaster(request, {repo, baseSha}) {
     assert.equal(current.commit.sha, baseSha, `${repo}: master advanced; rerun Refresh`);
 }
 
-async function publishLock(
-    item,
-    {dependency, pinSeed, replacements},
-    bot,
-    request,
-    appRequest,
-    botRequest,
-) {
+async function publishLock(item, {dependency, pinSeed, replacements}, request, appRequest) {
     const prefix = `/repos/${OWNER}/${item.repo}`;
     const branch = preparedBranch(dependency);
     const previous = replacements?.find(({repo}) => repo === item.repo);
@@ -66,21 +63,12 @@ async function publishLock(
                     ? `\n\nReplaces #${previous.number} after the verified group merges.`
                     : ''),
         },
-        bot,
         request,
         appRequest,
-        botRequest,
     );
 }
 
-async function writePreparedPull(
-    item,
-    {branch, title, body, previous},
-    bot,
-    request,
-    appRequest,
-    botRequest,
-) {
+async function writePreparedPull(item, {branch, title, body, previous}, request, appRequest) {
     const prefix = `/repos/${OWNER}/${item.repo}`;
     // Never recreate deliberately closed PRs for this target.
     const existingPulls = await pages(
@@ -122,7 +110,6 @@ async function writePreparedPull(
                 : title,
             tree: tree.sha,
             parents: [item.baseSha],
-            author: {name: BOT, email: `${bot.id}+${BOT}@users.noreply.github.com`},
         },
     });
     let head = commit.sha;
@@ -144,9 +131,13 @@ async function writePreparedPull(
             [item.baseSha],
         );
         assert.equal(existing.tree.sha, tree.sha, 'Existing branch has a different lockfile');
+        const prior = await request(`${prefix}/commits/${head}`);
+        assert.equal(prior.sha, head);
+        assert.equal(prior.author?.login, APP_RECONCILE_AUTHOR);
+        assert.equal(prior.author?.id, APP_RECONCILE_AUTHOR_ID);
     }
     await currentMaster(request, item);
-    const pr = await botRequest(`${prefix}/pulls`, {
+    const pr = await appRequest(`${prefix}/pulls`, {
         method: 'POST',
         body: {
             head: branch,
@@ -156,12 +147,20 @@ async function writePreparedPull(
             body,
         },
     });
-    assert.ok(isPreparedSource(pr));
+    assert.ok(isAppPull(pr) && isPreparedSource(pr), 'Unexpected prepared App PR');
+    assert.equal(pr.state, 'open');
+    assert.equal(pr.draft, false);
     assert.equal(pr.head.ref, branch);
     assert.equal(pr.head.sha, head);
     assert.equal(pr.head.repo?.full_name, `${OWNER}/${item.repo}`);
     assert.equal(pr.base.sha, item.baseSha);
     return {repo: item.repo, number: pr.number, sha: head, baseSha: item.baseSha};
+}
+
+function preparedAppRequest(env, request) {
+    assert.equal(`${env.TRAIN_GROUP_APP_SLUG}[bot]`, APP_RECONCILE_AUTHOR);
+    assert.ok(env.TRAIN_GROUP_APP_TOKEN, 'Missing prepared PR App token');
+    return (route, options) => request(route, {...options, token: env.TRAIN_GROUP_APP_TOKEN});
 }
 
 async function publishPreparation(plan, locks, env, request = github, hooks = {}) {
@@ -174,8 +173,7 @@ async function publishPreparation(plan, locks, env, request = github, hooks = {}
     const reader = (route, options) => request(route, {...options, token: env.GH_TOKEN});
     const botRequest = (route, options) =>
         request(route, {...options, token: env.TRAIN_REFRESH_TOKEN});
-    const appRequest = (route, options) =>
-        request(route, {...options, token: env.TRAIN_GROUP_APP_TOKEN});
+    const appRequest = preparedAppRequest(env, request);
     const canonical = await canonicalPlan(env, reader, undefined, options);
     assert.equal(canonical.metapackageSha, plan.metapackageSha);
     assert.deepEqual(canonical.group, plan.group, 'Selection changed; rerun Refresh');
@@ -204,9 +202,10 @@ async function publishPreparation(plan, locks, env, request = github, hooks = {}
             env.DEPENDENCY_TRAIN_MAX_RISK || 'low',
             item.manifest,
         );
-        if (needsDeepProfile({risk: assessment.maxRisk, profile: assessment.verificationProfile})) {
-            assertPreparedDeepCI(item.repo, workflowTree);
-        }
+        assertAppPreparationCI(item.repo, workflowTree, {
+            risk: assessment.maxRisk,
+            profile: assessment.verificationProfile,
+        });
         const recovery = group.replacements?.some((r) => r.repo === item.repo && r.baseSha);
         const children = await verifyRegistryChanges(
             original,
@@ -233,7 +232,7 @@ async function publishPreparation(plan, locks, env, request = github, hooks = {}
           )
         : [];
     for (const [index, item] of locks.entries()) {
-        const source = await publishLock(item, group, bot, reader, appRequest, botRequest);
+        const source = await publishLock(item, group, reader, appRequest);
         const {maxRisk: risk, verificationProfile: profile} = assessments[index];
         sources.push({...source, risk, profile});
         report(`Opened https://github.com/${OWNER}/${item.repo}/pull/${source.number}`);
@@ -253,4 +252,4 @@ if (require.main === module) {
         });
 }
 
-module.exports = {publishPreparation, writePreparedPull};
+module.exports = {publishPreparation, writePreparedPull, preparedAppRequest};
