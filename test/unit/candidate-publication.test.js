@@ -190,6 +190,20 @@ function fixture(options = {}) {
         TRAIN_RUN_URL: 'https://github.com/diplodoc-platform/infra/actions/runs/1',
     };
     const request = async (route, {method = 'GET', body, token} = {}) => {
+        if (route === '/graphql') {
+            assert.match(body.query, /reviewDecision/);
+            return {
+                data: {
+                    r0: {
+                        pullRequest: {
+                            headRefOid: plan.selected[0].sha,
+                            baseRefOid: plan.selected[0].baseSha,
+                            reviewDecision: 'REVIEW_REQUIRED',
+                        },
+                    },
+                },
+            };
+        }
         if (method !== 'GET') remote.writes.push({route, method, body, token});
         if (route === '/user') {
             assert.equal(token, env.TRAIN_BOT_TOKEN);
@@ -311,6 +325,8 @@ function fixture(options = {}) {
             assert.equal(token, env.TRAIN_BOT_TOKEN);
             assert.equal(body.base, 'master');
             assert.equal(body.head, branch);
+            assert.match(body.body, /Required approval missing/);
+            assert.doesNotMatch(body.body, /✅/);
             if (options.openFailed) throw new Error('PR creation failed');
             return structuredClone(remote.pr);
         }
