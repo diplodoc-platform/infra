@@ -475,6 +475,7 @@ test('immutable lock CI recognizes the App identity and rejects malformed reconc
     const writer = workflow.jobs['update-package-lock'];
     const branchCheck = verify.steps[0];
     const ref = reconciliationBranch(10, sha);
+    const prepared = 'codex/dependency-group-' + 'a'.repeat(24);
     const repo = 'diplodoc-platform/components';
     const scenarios = [
         [repo, repo, ref, 238451397, 'master', true],
@@ -490,7 +491,10 @@ test('immutable lock CI recognizes the App identity and rejects malformed reconc
         ['someone/components', 'someone/components', ref, 238451397, 'master', false],
         [repo, repo, ref, 123, 'master', false],
         [repo, repo, ref, 238451397, 'other', false],
-        [repo, repo, 'codex/dependency-group-' + 'a'.repeat(24), 238451397, 'master', false],
+        [repo, repo, prepared, 238451397, 'master', true],
+        [repo, repo, prepared, 42, 'master', false],
+        [repo, 'someone/components', prepared, 238451397, 'master', false],
+        [repo, repo, prepared, 238451397, 'other', false],
     ];
     for (const [repository, headRepository, branch, id, base, expected] of scenarios) {
         const context = {
@@ -511,15 +515,26 @@ test('immutable lock CI recognizes the App identity and rejects malformed reconc
         };
         assert.equal(runInNewContext(verify.if, context), expected);
         assert.equal(runInNewContext(writer.if, context), false);
-        assert.equal(Boolean(reconciliationSeed(context.github.event.pull_request)), expected);
+        assert.equal(runInNewContext(branchCheck.if, context), true);
+        assert.equal(
+            Boolean(reconciliationSeed(context.github.event.pull_request)),
+            expected && branch === ref,
+        );
     }
 
     assert.equal(branchCheck.shell, 'bash');
     assert.equal(branchCheck.env.HEAD_REF, '${{ github.event.pull_request.head.ref }}');
     if (process.platform !== 'win32') {
-        for (const head of [ref, 'codex/dependency-group-reconcile-10-short', ref + '-suffix']) {
+        for (const head of [
+            ref,
+            prepared,
+            prepared + '0',
+            prepared.slice(0, -1),
+            'codex/dependency-group-reconcile-10-short',
+            ref + '-suffix',
+        ]) {
             const run = spawnSync('bash', ['-c', branchCheck.run], {env: {HEAD_REF: head}});
-            assert.equal(run.status, head === ref ? 0 : 1);
+            assert.equal(run.status, head === ref || head === prepared ? 0 : 1);
         }
     }
 });

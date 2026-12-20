@@ -2,14 +2,17 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
 const {execFileSync} = require('node:child_process');
+const yaml = require('js-yaml');
 const {apiFixture} = require('../helpers/candidate-api');
 const {
     assertPreparedCI,
+    assertAppPreparationCI,
     assertPreparedDeepCI,
     hasAppReconciliationCI,
 } = require('../../scripts/candidate-train/prepare-ci');
 const {
     preparedBranch,
+    assertPreparedCommit,
     preparation,
     verifyRegistryChanges,
 } = require('../../scripts/candidate-train/prepare-policy');
@@ -22,6 +25,16 @@ const root = path.join(__dirname, '../..');
 const dependency = {name: '@types/example', version: '1.1.0'};
 const branch = preparedBranch(dependency);
 const sha = (character) => character.repeat(40);
+
+function workflowEntry(name) {
+    const file = '.github/workflows/' + name;
+    const blob = execFileSync('git', ['hash-object', path.join(root, 'scaffolding', file)], {
+        cwd: root,
+        encoding: 'utf8',
+    }).trim();
+    return {path: file, type: 'blob', mode: '100644', sha: blob};
+}
+const lockEntry = workflowEntry('package-lock.yml');
 
 function fixture() {
     const api = apiFixture();
@@ -60,10 +73,11 @@ function fixture() {
         GH_TOKEN: 'reader',
         TRAIN_REFRESH_TOKEN: 'bot',
         TRAIN_GROUP_APP_TOKEN: 'app',
+        TRAIN_GROUP_APP_SLUG: 'diplodoc-app',
     };
     const writes = [];
     const reports = [];
-    const reviewedCI = new Set(missing.map(({repo}) => repo));
+    const reviewedCI = new Map(missing.map(({repo}) => [repo, [lockEntry]]));
     const request = async (route, {method = 'GET', token, body}) => {
         const [, , owner, repo, ...parts] = route.split('/');
         const item = missing.find((item) => item.repo === repo);
@@ -77,16 +91,22 @@ function fixture() {
             }
             assert.equal(parts[0], 'pulls');
             assert.equal(owner, 'diplodoc-platform');
-            assert.equal(token, 'bot');
+            assert.equal(token, 'app');
             return {
                 number: 10,
-                user: {login: 'diplodoc-bot'},
+                state: 'open',
+                draft: false,
+                user: {login: 'diplodoc-app[bot]', id: 238451397},
                 head: {
                     sha: sha('d'),
                     ref: branch,
                     repo: {full_name: `diplodoc-platform/${repo}`},
                 },
-                base: {sha: item.baseSha, repo: {name: repo}},
+                base: {
+                    ref: 'master',
+                    sha: item.baseSha,
+                    repo: {name: repo, full_name: 'diplodoc-platform/' + repo},
+                },
             };
         }
 
@@ -106,7 +126,10 @@ function fixture() {
             return await publishPreparation(plan, locks, env, request, {
                 canonicalPlan: () => plan,
                 ...(refresh ? {refresh} : {}),
-                checkCI: (repo) => assert.ok(reviewedCI.has(repo), 'CI has not been reviewed'),
+                checkCI: (repo) => {
+                    assert.ok(reviewedCI.has(repo), 'CI has not been reviewed');
+                    return reviewedCI.get(repo);
+                },
                 report: (message) => reports.push(message),
             });
         } finally {
@@ -133,6 +156,62 @@ test('validates every missing lock and its reviewed workflows before the first w
     assert.deepEqual(nonMaster.writes, []);
 });
 
+test('both prepared PR publishers scope App writes to the selected repositories', () => {
+    for (const [name, job, repos] of [
+        ['dependency-refresh', 'publish-group', '${{ needs.refresh.outputs.missing }}'],
+        [
+            'dependency-candidate-train',
+            'publish-baseline-alignment',
+            "${{ needs.select.outputs['baseline-repositories'] }}",
+        ],
+    ]) {
+        const workflow = yaml.load(
+            fs.readFileSync(path.join(root, '.github/workflows', name + '.yml'), 'utf8'),
+        );
+        const {steps} = workflow.jobs[job];
+        const app = steps.find((step) => step.id === 'app');
+        assert.equal(app.with.repositories, repos);
+        assert.equal(app.with['permission-contents'], 'write');
+        assert.equal(app.with['permission-pull-requests'], 'write');
+        const {env} = steps.find((step) => step.env?.TRAIN_GROUP_APP_TOKEN);
+        assert.equal(env.TRAIN_GROUP_APP_SLUG, '${{ steps.app.outputs.app-slug }}');
+        assert.equal(env.TRAIN_GROUP_APP_TOKEN, '${{ steps.app.outputs.token }}');
+        if (job === 'publish-baseline-alignment') assert.equal(env.TRAIN_REFRESH_TOKEN, undefined);
+    }
+});
+
+test('App rebases and transitive recovery require the exact App commit author', () => {
+    const repo = {name: 'alpha', full_name: 'diplodoc-platform/alpha'};
+    const user = {login: 'diplodoc-app[bot]', id: 238451397};
+    const pr = {user, head: {ref: branch, repo}, base: {ref: 'master', repo}};
+    assert.doesNotThrow(() => assertPreparedCommit(pr, {author: user}));
+    assert.throws(() => assertPreparedCommit(pr, {author: {...user, id: 17}}), /App commit author/);
+    assert.throws(
+        () => assertPreparedCommit(pr, {author: {login: 'diplodoc-bot'}}),
+        /another author/,
+    );
+});
+
+test('the last missing repository must support App PRs before any write', async () => {
+    const old = fixture();
+    old.reviewedCI.set('beta', [{...lockEntry, sha: '55d2eed9b37f3da06e8ab795d648de4869e2d026'}]);
+    await assert.rejects(old.run(), /beta: distribute the reviewed App lockfile/);
+    assert.deepEqual(old.writes, []);
+    const wrong = fixture();
+    wrong.env.TRAIN_GROUP_APP_SLUG = 'other';
+    await assert.rejects(wrong.run(), /diplodoc-app/);
+    assert.deepEqual(wrong.writes, []);
+    const deep = {risk: 'high', profile: 'document-transform'};
+    assert.throws(() => assertAppPreparationCI('beta', [lockEntry], deep), /reviewed deep/);
+    assert.doesNotThrow(() =>
+        assertAppPreparationCI(
+            'beta',
+            [lockEntry, workflowEntry('dependency-risk-assessment.yml')],
+            deep,
+        ),
+    );
+});
+
 test('publishes a group made entirely of new PRs without attempting a rebase', async () => {
     const f = fixture();
     const sources = await f.run();
@@ -154,6 +233,7 @@ test('publishes a group made entirely of new PRs without attempting a rebase', a
             tree.body.tree.map(({path}) => path),
             ['package-lock.json'],
         );
+        assert.equal(commit.body.author, undefined);
         assert.deepEqual(commit.body.parents, [f.plan.group.missing[i].baseSha]);
         assert.equal(ref.body.ref, `refs/heads/${branch}`);
         assert.equal(pr.route, `/repos/diplodoc-platform/${repo}/pulls`);
@@ -197,12 +277,7 @@ test('repository workflow changes fail before prepared CI can run', async () => 
 });
 
 test('a deep group needs the exact distributed caller on the reviewed base', () => {
-    const workflow = '.github/workflows/dependency-risk-assessment.yml';
-    const blob = execFileSync('git', ['hash-object', path.join(root, 'scaffolding', workflow)], {
-        cwd: root,
-        encoding: 'utf8',
-    }).trim();
-    const entry = {path: workflow, type: 'blob', mode: '100644', sha: blob};
+    const entry = workflowEntry('dependency-risk-assessment.yml');
     assert.doesNotThrow(() => assertPreparedDeepCI('tabs-extension', [entry]));
     assert.throws(
         () => assertPreparedDeepCI('tabs-extension', []),
@@ -283,12 +358,7 @@ test('App authorship requires both a reviewed workflow tree and the distributed 
     const repo = 'components';
     const base = sha('a');
     const reviewed = '65c9be8dc55df8786d77c257d9d3a2e93d75a362';
-    const workflow = '.github/workflows/package-lock.yml';
-    const blob = execFileSync('git', ['hash-object', path.join(root, 'scaffolding', workflow)], {
-        cwd: root,
-        encoding: 'utf8',
-    }).trim();
-    const blobEntry = {path: workflow, type: 'blob', mode: '100644', sha: blob};
+    const blobEntry = lockEntry;
     const check = (entries, treeSha = reviewed) =>
         hasAppReconciliationCI(repo, base, async (route) => {
             assert.equal(route, `/repos/diplodoc-platform/${repo}/git/trees/${base}?recursive=1`);
@@ -299,6 +369,10 @@ test('App authorship requires both a reviewed workflow tree and the distributed 
         });
 
     assert.equal(await check([blobEntry]), true);
+    assert.equal(
+        await check([{...blobEntry, sha: '55d2eed9b37f3da06e8ab795d648de4869e2d026'}]),
+        true,
+    );
     assert.equal(await check([{...blobEntry, sha: sha('b')}]), false);
     assert.equal(await check([{...blobEntry, mode: '120000'}]), false);
     assert.equal(await check([]), false);

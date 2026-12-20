@@ -22,19 +22,23 @@ function reconciliationBranch(number, sha) {
     return branch;
 }
 
-function reconciliationSeed(pr) {
-    const match = BRANCH.exec(pr.head?.ref || '');
+function isAppPull(pr) {
     const repo = pr.base?.repo?.full_name?.split('/')[1];
     const appRepository = `${OWNER}/${repo}`;
-    const appAuthored =
+    return (
         pr.user?.login === APP_RECONCILE_AUTHOR &&
         pr.user?.id === APP_RECONCILE_AUTHOR_ID &&
         typeof repo === 'string' &&
         REPO.test(repo) &&
         pr.base?.repo?.full_name === appRepository &&
         pr.head?.repo?.full_name === appRepository &&
-        pr.base.ref === 'master';
-    if (!match || (pr.user?.login !== 'diplodoc-bot' && !appAuthored)) return null;
+        pr.base.ref === 'master'
+    );
+}
+
+function reconciliationSeed(pr) {
+    const match = BRANCH.exec(pr.head?.ref || '');
+    if (!match || (pr.user?.login !== 'diplodoc-bot' && !isAppPull(pr))) return null;
     const number = Number(match[1]);
     if (!Number.isSafeInteger(number) || pr.number === number) return null;
     return {number, sha: match[2]};
@@ -261,6 +265,7 @@ module.exports = {
     BASELINE_PATCHES,
     APP_RECONCILE_AUTHOR,
     APP_RECONCILE_AUTHOR_ID,
+    isAppPull,
     reconciliationSeed,
     reconciliationBranch,
     reconcileLock,

@@ -5,24 +5,36 @@ const {createHash} = require('node:crypto');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {OWNER, SHA} = require('./common');
+const {needsDeepProfile} = require('./deep-profile');
 
 const WORKFLOW_TREES = require('../reviewed-workflow-trees.json');
 
 const lockWorkflowPath = '.github/workflows/package-lock.yml';
 const deepWorkflowPath = '.github/workflows/dependency-risk-assessment.yml';
 
-function hasWorkflow(tree, file) {
+// The previous lock caller accepts only reconciliation branches from the App.
+const reconciliationOnly = '55d2eed9b37f3da06e8ab795d648de4869e2d026';
+
+function hasWorkflow(tree, file, previous) {
     const workflow = tree?.find(({path}) => path === file);
     const template = readFileSync(join(__dirname, '../../scaffolding', file));
     const blob = createHash('sha1')
         .update(`blob ${template.length}\0`)
         .update(template)
         .digest('hex');
-    return workflow?.mode === '100644' && workflow.type === 'blob' && workflow.sha === blob;
+    return (
+        workflow?.mode === '100644' &&
+        workflow.type === 'blob' &&
+        (workflow.sha === blob || (previous !== undefined && workflow.sha === previous))
+    );
 }
 
 async function hasAppReconciliationCI(repo, sha, request) {
-    return hasWorkflow(await assertPreparedCI(repo, sha, request), lockWorkflowPath);
+    return hasWorkflow(
+        await assertPreparedCI(repo, sha, request),
+        lockWorkflowPath,
+        reconciliationOnly,
+    );
 }
 
 function assertPreparedDeepCI(repo, tree) {
@@ -30,6 +42,14 @@ function assertPreparedDeepCI(repo, tree) {
         hasWorkflow(tree, deepWorkflowPath),
         `${repo}: distribute the reviewed deep verification caller first`,
     );
+}
+
+function assertAppPreparationCI(repo, tree, item) {
+    assert.ok(
+        hasWorkflow(tree, lockWorkflowPath),
+        `${repo}: distribute the reviewed App lockfile workflow first`,
+    );
+    if (needsDeepProfile(item)) assertPreparedDeepCI(repo, tree);
 }
 
 async function assertPreparedCI(repo, sha, request) {
@@ -51,4 +71,9 @@ async function assertPreparedCI(repo, sha, request) {
     return tree.tree;
 }
 
-module.exports = {assertPreparedCI, assertPreparedDeepCI, hasAppReconciliationCI};
+module.exports = {
+    assertPreparedCI,
+    assertAppPreparationCI,
+    assertPreparedDeepCI,
+    hasAppReconciliationCI,
+};

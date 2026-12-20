@@ -16,14 +16,13 @@ const {
 } = require('./reconcile-lock');
 const {assess} = require('./plan');
 const {readPolicy} = require('./prepare-lock');
-const {BOT, isPreparedSource} = require('./prepare-policy');
+const {isPreparedSource} = require('./prepare-policy');
 const {declares, dependencyTargets} = require('./cohort');
 const {transitiveGroup} = require('./transitive');
 const {waitForRefreshedGroup} = require('./refresh-receipt');
-const {assertPreparedCI, assertPreparedDeepCI} = require('./prepare-ci');
-const {needsDeepProfile} = require('./deep-profile');
+const {assertPreparedCI, assertAppPreparationCI} = require('./prepare-ci');
 const {assertNoCompetingPull} = require('./prepare-plan');
-const {writePreparedPull} = require('./prepare-publish');
+const {writePreparedPull, preparedAppRequest} = require('./prepare-publish');
 
 const IDENTITY = ['version', 'resolved', 'integrity'];
 
@@ -252,9 +251,7 @@ async function publish(plan, report, env, request = github) {
     assert.equal(report.cliSha, plan.cli.sha);
 
     const reader = (route) => request(route, {token: env.GH_TOKEN});
-    const app = (route, options) => request(route, {...options, token: env.TRAIN_GROUP_APP_TOKEN});
-    const botRequest = (route, options) =>
-        request(route, {...options, token: env.TRAIN_REFRESH_TOKEN});
+    const app = preparedAppRequest(env, request);
     const [cli, meta, proposals] = await Promise.all([
         reader(`/repos/${OWNER}/cli/branches/master`),
         reader(`/repos/${OWNER}/diplodoc/branches/master`),
@@ -302,7 +299,7 @@ async function publish(plan, report, env, request = github) {
         }
 
         const workflows = await assertPreparedCI(item.repo, item.baseSha, reader);
-        if (needsDeepProfile(item)) assertPreparedDeepCI(item.repo, workflows);
+        assertAppPreparationCI(item.repo, workflows, item);
         const open = await pages(`${prefix}/pulls?state=open&base=master`, reader);
         const readSource = (repo, sha, file) => fileAt(repo, sha, file, reader);
         for (const {name} of item.changes)
@@ -310,9 +307,6 @@ async function publish(plan, report, env, request = github) {
         publications.push({item, branch});
     }
 
-    const bot = await botRequest('/user');
-    assert.equal(bot.login, BOT);
-    assert.ok(Number.isSafeInteger(bot.id) && bot.id > 0);
     const sources = [];
     for (const {existing, item, branch} of publications) {
         if (existing) {
@@ -342,10 +336,8 @@ async function publish(plan, report, env, request = github) {
                     'The existing dependency declarations allow these versions. Morning verifies this PR together with the rest of the group.',
                 ].join('\n'),
             },
-            bot,
             reader,
             app,
-            botRequest,
         );
         sources.push({...pr, risk: item.risk, profile: item.profile});
     }

@@ -277,9 +277,9 @@ writer. The Viewer dispatches approval after the trusted Internal
 Check completes successfully. The workflow verifies the latest check, frozen
 candidate and group, current baselines and required CI before reviewing exact
 source heads through the existing `diplodoc-bot` credential. Every source
-repository in the group must be covered by the configured scope. Native
-Dependabot sources can use this review path in those repositories.
-The bot can also review verified reconciliation PRs from `diplodoc-app[bot]`.
+repository in the group must be covered by the configured scope. The bot reviews native Dependabot PRs
+and verified preparation, alignment and reconciliation PRs from `diplodoc-app[bot]`.
+Repository review requirements, including CODEOWNERS, still apply.
 The workflow respects change requests and avoids duplicate approvals.
 
 ## Automatic merge after verification
@@ -298,9 +298,9 @@ For example, set the general ceiling to `high` and the automatic ceiling to
 `DEPENDENCY_AUTOMERGE_AUDIT_ENABLED` switch has no effect on verified groups.
 
 1. After a successful Internal Check, Viewer dispatches **Approve Verified Dependabot Sources** on infra master.
-   For eligible groups only, the existing App reviews prepared `diplodoc-bot` PRs
-   with a pull-request writer token scoped to the source repositories. Keeping
-   the author preserves existing immutable-lock and deep verification triggers.
+   Previously opened `diplodoc-bot` PRs keep their original author. For eligible
+   groups the App reviews these legacy heads. A repository that requires a
+   CODEOWNER may still need a separate human approval on those PRs.
 2. After approval, the same run calls **Merge Verified Dependency Train**.
    Preview and live merge require the original CLI SHA, train ID and latest
    successful verifier check ID. They check required CLI statuses and Dependency
@@ -621,7 +621,7 @@ attempt. Testpack must have stopped before executing either build. Alternatively
 Refresh can retry a failed trusted comparison if metadata resolution and both
 builds succeeded in that exact attempt.
 
-A stale prepared PR from `diplodoc-bot` has a narrower retry path. Required
+A stale prepared PR has a narrower retry path. Its commit author must match the PR author, including the numeric ID for the App. Required
 CI must be green and the metapackage must point to current master. In the
 same trusted attempt, metadata, reference, standalone checks and the workspace
 build must succeed. Only a failure of the changed package tests in the workspace
@@ -693,7 +693,7 @@ and fresh GitHub evidence. It will not duplicate an open competing dependency
 update. A reconciled source replaces its Dependabot seed in Morning's
 inventory after exact-head CI succeeds and canonical revalidation passes.
 When `DEPENDENCY_TRAIN_BOT_APPROVAL_REPOSITORIES` covers the repository and
-its reviewed base contains the exact distributed `package-lock.yml` template,
+its reviewed base contains a supported `package-lock.yml` for reconciliation,
 Refresh uses the existing `diplodoc-app[bot]` installation to open the PR.
 This lets `diplodoc-bot` approve the verified head as a separate reviewer.
 The workflow checks the App identity and same-repository reconciliation branch,
@@ -792,10 +792,14 @@ repositories have deployed the reviewed candidate workflows.
 
 Live preparation supports the reviewed workflow trees for `algolia-extension`,
 `client`, `components`, `liquid`, `mermaid-extension`, `openapi-extension`,
-`tabs-extension`, `transform` and `translation`. The infra GitHub App
-creates branches in the original repositories, and
-`diplodoc-bot` opens the source PRs. The writer validates the complete plan and
-checks the reviewed workflow directory of each repository before writing.
+`tabs-extension`, `transform` and `translation`. The existing `diplodoc-app[bot]`
+installation creates commits, branches and PRs in the selected original
+repositories. Its token needs contents and pull requests write access.
+Distribute the updated `package-lock.yml` and `dependency-risk-assessment.yml`
+before preparing new groups. The writer validates the complete plan, reviewed
+workflow trees, exact App lockfile caller and any required deep caller before
+the first write. The older reconciliation-only lockfile caller remains valid
+only for reconciliation. The temporary CLI PR still uses `diplodoc-bot`.
 Refresh also checks the new base workflow tree before rebasing a prepared PR.
 A change under `.github/workflows` requires reviewing and registering that
 repository's new tree in `scripts/reviewed-workflow-trees.json`. The Integration
@@ -832,11 +836,11 @@ change must preserve the consumer's declared Node range.
 
 The `dependency-baseline-alignment` artifact contains the exact lockfile proposals.
 From trusted infra master with preparation enabled, Morning can open one lock-only
-PR per affected repository as `diplodoc-bot` after validating its reviewed workflows.
+PR per affected repository as `diplodoc-app[bot]` after validating its reviewed workflows.
 It waits for exact-head CI and includes the PRs in the same CLI candidate.
 The publisher reconstructs the companion lockfiles from the frozen baseline.
-Prepared PRs require an independent review from the App for automatic merge.
-Outside that path, arrange any required review of a bot-authored PR separately.
+Automatic merge requires an independent `diplodoc-bot` approval on each new
+App-authored source head and the repository's required reviews.
 Preview, approval and Merge candidates use the same complete list. If the repository
 already has a selected source, reconciliation must put the combined change in that
 one source PR. An unresolved conflict blocks the group before a merge.

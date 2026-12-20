@@ -7,6 +7,7 @@ const {PACKAGE, declares} = require('./cohort');
 const {lookup} = require('./peer-policy');
 const {
     MAX_EXTRA_DEPENDENCIES,
+    isAppPull,
     declaredEdges,
     packageName,
     registryIdentity,
@@ -30,13 +31,19 @@ function preparedBranch({name, version}) {
 
 function isPreparedSource(pr) {
     return (
-        pr.user?.login === BOT &&
+        (pr.user?.login === BOT || isAppPull(pr)) &&
         pr.head?.repo?.full_name === `${OWNER}/${pr.base?.repo?.name}` &&
         /^codex\/dependency-group-[a-f0-9]{24}$/.test(pr.head?.ref || '')
     );
 }
 
-// The immutable bot commit binds the transitive update to its original PR.
+function assertPreparedCommit(pr, commit) {
+    assert.ok(isPreparedSource(pr));
+    assert.equal(commit.author?.login, pr.user.login, 'Stale head was edited by another author');
+    if (isAppPull(pr)) assert.equal(commit.author.id, pr.user.id, 'Unexpected App commit author');
+}
+
+// The immutable prepared commit binds the transitive update to its original PR.
 async function assertTransitiveSource(pr, target, request) {
     if (pr.user.login === 'dependabot[bot]') return;
     assert.ok(isPreparedSource(pr));
@@ -44,7 +51,7 @@ async function assertTransitiveSource(pr, target, request) {
     const prefix = `/repos/${OWNER}/${pr.base.repo.name}`;
     const head = await request(`${prefix}/commits/${pr.head.sha}`);
     assert.equal(head.sha, pr.head.sha);
-    assert.equal(head.author?.login, BOT);
+    assertPreparedCommit(pr, head);
     assert.deepEqual(
         head.parents.map(({sha}) => sha),
         [pr.base.sha],
@@ -301,6 +308,7 @@ module.exports = {
     assertTransitiveSource,
     preparedBranch,
     isPreparedSource,
+    assertPreparedCommit,
     lockedVersion,
     preparation,
     assertUnregisteredPin,
