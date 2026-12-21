@@ -1548,14 +1548,12 @@ test('only a proven historical Actions matrix can retry a stale source with rena
         /\/blobs\/[def]{40}$/.test(route)
             ? request(route)
             : api.request(route);
-    const plan = await planTrain(env, read, api.evidence, {refresh: true});
+    const historical = {...api, request: read};
+    const plan = await select(historical);
     assert.equal(plan.group?.sources[0].refreshTo, current);
-    assert.equal((await planTrain(env, read, api.evidence)).selected.length, 0);
+    assert.equal((await select(historical, env, {refresh: false})).selected.length, 0);
     pr.base.sha = current;
-    assert.equal(
-        (await planTrain(env, read, api.evidence, {refresh: true, includeCurrent: true})).group,
-        null,
-    );
+    assert.equal((await select(historical, env, {includeCurrent: true})).group, null);
 });
 
 test('conflict recovery preserves patch pins and refuses a different range or major', () => {
