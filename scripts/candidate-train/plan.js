@@ -61,7 +61,7 @@ const {
     validatePinSeed,
 } = require('./prepare-policy');
 const {findPreparation, retargetGroup, recoverConflicts} = require('./prepare-plan');
-const {packageRegistrationsAt} = require('./metapackage');
+const {packageRegistrationsAt, metapackageBaseline} = require('./metapackage');
 const {reconciliationSeed} = require('./reconcile-lock');
 const {readReconciledInput} = require('./reconcile-source');
 const {readRefreshReceipt, waitForRefreshedGroup} = require('./refresh-receipt');
@@ -300,6 +300,7 @@ async function planTrain(
         includeCurrent = false,
         isEmptyRebase,
         collectPeers = false,
+        frozenMetapackageSha,
     } = {},
 ) {
     const refreshed = readRefreshReceipt(env);
@@ -372,20 +373,19 @@ async function planTrain(
     );
     assert.match(env.GITHUB_SHA, SHA);
     const holds = [];
-    const metapackageSha = (await request(`/repos/${OWNER}/diplodoc/branches/master`)).commit.sha;
+    // A trusted Refresh receipt takes precedence over an artifact supplied to the publisher.
+    const frozen = refreshed?.cliSha ? refreshed.metapackageSha : frozenMetapackageSha;
+    const metapackageSha = frozen
+        ? await metapackageBaseline(request, frozen)
+        : (await request(`/repos/${OWNER}/diplodoc/branches/master`)).commit.sha;
     const graph = await graphAt(metapackageSha, request);
     const cli = graph.find((item) => item.repo === 'cli');
     assert.ok(cli, 'Missing CLI in the metapackage');
     cli.sha = (await request(`/repos/${OWNER}/cli/branches/master`)).commit.sha;
-    cli.manifest = JSON.parse(await fileAt('cli', cli.sha, 'package.json', request));
     if (refreshed?.cliSha) {
         assert.equal(cli.sha, refreshed.cliSha, 'CLI advanced during Morning preparation');
-        assert.equal(
-            metapackageSha,
-            refreshed.metapackageSha,
-            'Metapackage advanced during Morning preparation',
-        );
     }
+    cli.manifest = JSON.parse(await fileAt('cli', cli.sha, 'package.json', request));
     const {repositories: repos, unsupported} = repositoryTargets(graph, requested);
     const registry = yaml.load(fs.readFileSync('dependency-policy.yml', 'utf8')).entries;
     const inventory = [];
@@ -1058,6 +1058,7 @@ async function planTrain(
                     assess,
                     risk,
                     automatic: true,
+                    frozenMetapackageSha: metapackageSha,
                     transitive: group.transitive,
                     baseline: group.baseline || [],
                     linkedDependency: group.dependency.related ? group.dependency : undefined,

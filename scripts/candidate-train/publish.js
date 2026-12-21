@@ -255,6 +255,7 @@ async function revalidateSources(plan, env, request = github, evidence) {
         {...env, DEPENDENCY_TRAIN_WAVE: String(start + offset)},
         request,
         evidence,
+        automatic ? {frozenMetapackageSha: plan.metapackageSha} : {},
     );
     if (plan.cohort.companions?.length && !transitiveGroup(canonical)) {
         assert.ok(automatic, 'Only automatic plans can add alignment PRs');

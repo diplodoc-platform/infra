@@ -3,7 +3,6 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const {isDeepStrictEqual} = require('node:util');
 const {mergeSnapshot} = require('./source-status');
 const {sourceDependency} = require('./cohort');
 const {OWNER, SHA, github, pages, buildOrder, write} = require('./common');
@@ -18,7 +17,7 @@ const {
     authorizeControl,
     requireOperatorWrite,
 } = require('./control-authorization');
-const {packageRegistrationsAt} = require('./metapackage');
+const {metapackageBaseline} = require('./metapackage');
 const {selectMergeMethod, rebaseTrees, verifyRebase} = require('./merge-method');
 const {isPreparedSource, preparedBranch} = require('./prepare-policy');
 const {closeReplacedPull} = require('./prepare-plan');
@@ -87,26 +86,7 @@ async function baselineUnchanged(plan, request, registrationsBySha = new Map()) 
     const cli = await request(`/repos/${OWNER}/cli/branches/master`);
     assert.equal(cli.commit.sha, plan.cli.sha, 'cli baseline changed; rebuild the train');
 
-    const meta = await request(`/repos/${OWNER}/diplodoc/branches/master`);
-    if (meta.commit.sha !== plan.metapackageSha) {
-        const registrationsAt = (sha) => {
-            if (!registrationsBySha.has(sha)) {
-                registrationsBySha.set(sha, packageRegistrationsAt(sha, request));
-            }
-            return registrationsBySha.get(sha);
-        };
-        const [frozen, current] = await Promise.all([
-            registrationsAt(plan.metapackageSha),
-            registrationsAt(meta.commit.sha),
-        ]);
-        const changedPath = [...new Set([...frozen.keys(), ...current.keys()])].find(
-            (directory) => !isDeepStrictEqual(frozen.get(directory), current.get(directory)),
-        );
-        assert.ok(
-            !changedPath,
-            `diplodoc package input changed (${changedPath}); rebuild the train`,
-        );
-    }
+    await metapackageBaseline(request, plan.metapackageSha, registrationsBySha);
     for (const {repo, sha} of plan.cohort?.baseline || []) {
         assert.equal(
             (await request(`/repos/${OWNER}/${repo}/branches/master`)).commit.sha,

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {createHash} = require('node:crypto');
 const {OWNER, SHA, github, fileAt, pages, read, write, planId, validatePlan} = require('./common');
+const {metapackageBaseline} = require('./metapackage');
 const {assertSourceBaselines} = require('./dependency-delta');
 const {runtimeArtifacts} = require('./artifacts');
 const {lookup, sourceOwnedContexts} = require('./peer-policy');
@@ -252,13 +253,12 @@ async function publish(plan, report, env, request = github) {
 
     const reader = (route) => request(route, {token: env.GH_TOKEN});
     const app = preparedAppRequest(env, request);
-    const [cli, meta, proposals] = await Promise.all([
+    const [cli, , proposals] = await Promise.all([
         reader(`/repos/${OWNER}/cli/branches/master`),
-        reader(`/repos/${OWNER}/diplodoc/branches/master`),
+        metapackageBaseline(reader, plan.metapackageSha),
         inspectBaselines(plan, reader, env.DEPENDENCY_TRAIN_MAX_RISK || 'low'),
     ]);
     assert.equal(cli.commit.sha, plan.cli.sha, 'CLI baseline advanced');
-    assert.equal(meta.commit.sha, plan.metapackageSha, 'Metapackage advanced');
     assert.deepEqual(proposals, report.proposals, 'Baseline alignment changed');
     assert.equal(proposals.map(({repo}) => repo).join(','), env.DEPENDENCY_BASELINE_REPOSITORIES);
     for (const item of plan.selected) {

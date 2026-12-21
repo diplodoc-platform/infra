@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const yaml = require('js-yaml');
 const {OWNER, SHA, fileAt, pages, planId, validatePlan, buildOrder} = require('./common');
+const {metapackageBaseline} = require('./metapackage');
 const {
     integrationRequests,
     parseCohort,
@@ -29,7 +30,16 @@ async function planCohort(
     env,
     request,
     evidence,
-    {graphAt, assess, risk, automatic = false, baseline = [], linkedDependency, transitive},
+    {
+        graphAt,
+        assess,
+        risk,
+        automatic = false,
+        frozenMetapackageSha,
+        baseline = [],
+        linkedDependency,
+        transitive,
+    },
 ) {
     if (automatic) {
         assert.ok(['schedule', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME));
@@ -87,7 +97,9 @@ async function planCohort(
         }
     }
     assert.match(env.GITHUB_SHA, SHA);
-    const metapackageSha = (await request(`/repos/${OWNER}/diplodoc/branches/master`)).commit.sha;
+    const metapackageSha = automatic
+        ? await metapackageBaseline(request, frozenMetapackageSha)
+        : (await request(`/repos/${OWNER}/diplodoc/branches/master`)).commit.sha;
     const graph = await graphAt(metapackageSha, request);
     const cli = graph.find((node) => node.repo === 'cli');
     assert.ok(cli, 'Missing CLI in the metapackage');
