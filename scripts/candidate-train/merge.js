@@ -7,7 +7,12 @@ const {isDeepStrictEqual} = require('node:util');
 const {mergeSnapshot} = require('./source-status');
 const {sourceDependency} = require('./cohort');
 const {OWNER, SHA, github, pages, buildOrder, write} = require('./common');
-const {fetchCheckRuns, fetchRequiredChecks, deriveChecksGreen} = require('../auto-merge');
+const {
+    fetchCheckRuns,
+    fetchRequiredChecks,
+    deriveChecksGreen,
+    latestRequiredRun,
+} = require('../auto-merge');
 const {groupRisk, riskWeight} = require('./risk');
 const {requireDeepProfile} = require('./deep-profile');
 const {verifyManualTestpack} = require('./manual-testpack');
@@ -24,6 +29,32 @@ const {isPreparedSource, preparedBranch} = require('./prepare-policy');
 const {closeReplacedPull} = require('./prepare-plan');
 const {candidateFile} = require('./open-candidate');
 const {assertNotHeld, readSourceHold} = require('./holds');
+
+// Preview can fail after verdict verification but before the first merge snapshot.
+// Carry only the verified identity for the observer. This is never a merge receipt.
+class CandidateCheckError extends Error {
+    constructor(candidate, verified, message) {
+        super(message);
+        this.candidate = candidate;
+        this.trainId = verified.plan.id;
+        this.checkId = verified.checkId;
+    }
+}
+
+function cliBlockers(checks, required, sha) {
+    const reasons = [];
+    for (const check of required) {
+        const run = latestRequiredRun(checks.check_runs, check, sha, {allowUnboundPublisher: true});
+        if (run?.status === 'completed' && run.conclusion === 'success') continue;
+        const state = run?.status === 'completed' ? run.conclusion : run?.status;
+        const name = check.context
+            .replace(/[^a-zA-Z0-9._/-]+/g, ' ')
+            .trim()
+            .slice(0, 80);
+        reasons.push(name + ' - ' + (state || 'missing'));
+    }
+    return [...new Set(reasons)].join(' / ');
+}
 
 async function readVerifiedCandidate(number, request, token, readChecks = fetchCheckRuns, options) {
     assert.ok(Number.isSafeInteger(number) && number > 0);
@@ -58,17 +89,17 @@ async function readVerifiedCandidate(number, request, token, readChecks = fetchC
             options?.integrationChecks ||
             fetchRequiredChecks
         )(token, OWNER, 'cli', 'master');
-        assert.ok(required.length, 'Missing CLI required checks');
+        if (!required.length)
+            throw new CandidateCheckError(candidate, verified, 'Missing CLI required checks');
         // CLI always runs Dependency Review, even where it is not a required status.
-        assert.ok(
-            deriveChecksGreen(
-                checks,
-                [...required, {context: 'Dependency Review', appId: 15368}],
-                candidate.sha,
-                {allowUnboundPublisher: true},
-            ),
-            'CLI required checks or Dependency Review are not green on the verified SHA',
-        );
+        const gates = [...required, {context: 'Dependency Review', appId: 15368}];
+        if (!deriveChecksGreen(checks, gates, candidate.sha, {allowUnboundPublisher: true})) {
+            throw new CandidateCheckError(
+                candidate,
+                verified,
+                'CLI checks: ' + cliBlockers(checks, gates, candidate.sha),
+            );
+        }
     }
     assert.ok(
         verified.plan.schema === 2 && (verified.plan.cohort?.dependency || integration),
@@ -258,11 +289,18 @@ function shortReason(error) {
         .slice(0, 240);
 }
 
-function reportAnnotation(report, error, env = process.env) {
-    const data = {
+function readinessNotice(report, error, env) {
+    const verifiedFailure =
+        error instanceof CandidateCheckError &&
+        error.candidate.number === Number(env.CANDIDATE_PR) &&
+        error.candidate.sha === env.AUTOMATIC_CANDIDATE_SHA &&
+        error.trainId === env.CONFIRM_TRAIN_ID &&
+        String(error.checkId) === env.AUTOMATIC_CHECK_ID;
+    return {
         schema: 1,
         candidateNumber: Number(env.CANDIDATE_PR),
-        requestCheckId: Number(env.REQUEST_CHECK_ID),
+        requestCheckId: Number(env.REQUEST_CHECK_ID || 0),
+        ...(verifiedFailure ? {candidateSha: error.candidate.sha, trainId: error.trainId} : {}),
         ...(report
             ? {
                   candidateSha: report.candidate.sha,
@@ -272,6 +310,10 @@ function reportAnnotation(report, error, env = process.env) {
             : {}),
         ...(error ? {reason: shortReason(error)} : {}),
     };
+}
+
+function reportAnnotation(report, error, env = process.env) {
+    const data = readinessNotice(report, error, env);
     if (report && env.GITHUB_OUTPUT) {
         fs.appendFileSync(env.GITHUB_OUTPUT, `snapshot=${JSON.stringify(mergeSnapshot(report))}\n`);
     }
@@ -522,6 +564,7 @@ if (require.main === module && process.argv[2] === 'inventory') {
 }
 
 module.exports = {
+    readinessNotice,
     candidateFile,
     readVerifiedCandidate,
     baselineUnchanged,
