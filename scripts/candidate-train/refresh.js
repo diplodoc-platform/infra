@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {setTimeout: delay} = require('node:timers/promises');
 const {OWNER, REPO, SHA, github, read, write} = require('./common');
+const {metapackageBaseline} = require('./metapackage');
 const {planTrain} = require('./plan');
 const {BOT, isPreparedSource, assertPreparedCommit} = require('./prepare-policy');
 const {assertPreparedCI, assertPreparedDeepCI, assertAppPreparationCI} = require('./prepare-ci');
@@ -193,10 +194,7 @@ async function readRebasedHead(source, id, request, sleep) {
 }
 
 async function checkBaseline(plan, request, directCli = false) {
-    if (!directCli) {
-        const metapackage = await request(`/repos/${OWNER}/diplodoc/branches/master`);
-        assert.equal(metapackage.commit.sha, plan.metapackageSha, 'Metapackage advanced');
-    }
+    if (!directCli) await metapackageBaseline(request, plan.metapackageSha);
     if (plan.cliSha) {
         const cli = await request(`/repos/${OWNER}/cli/branches/master`);
         assert.equal(cli.commit.sha, plan.cliSha, 'CLI advanced');

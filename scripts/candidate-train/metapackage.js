@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const {isDeepStrictEqual} = require('node:util');
 const {OWNER, SHA, fileAt, github} = require('./common');
 
 /** The planner reads these immutable package registrations, not the root workspace. */
@@ -35,4 +36,32 @@ async function packageRegistrationsAt(sha, request = github) {
     return registrations;
 }
 
-module.exports = {packageRegistrationsAt};
+// The registration map covers every package input, including unchanged consumers.
+// Cache immutable snapshots only. Always read master again at the next gate.
+async function assertSamePackageInputs(frozenSha, currentSha, request, cache = new Map()) {
+    assert.match(frozenSha, SHA);
+    assert.match(currentSha, SHA);
+    if (frozenSha === currentSha) return;
+
+    function registrationsAt(sha) {
+        if (!cache.has(sha)) cache.set(sha, packageRegistrationsAt(sha, request));
+        return cache.get(sha);
+    }
+    const [frozen, current] = await Promise.all([
+        registrationsAt(frozenSha),
+        registrationsAt(currentSha),
+    ]);
+    const changedPath = [...new Set([...frozen.keys(), ...current.keys()])].find(
+        (directory) => !isDeepStrictEqual(frozen.get(directory), current.get(directory)),
+    );
+    assert.ok(!changedPath, `diplodoc package input changed (${changedPath}); rebuild the train`);
+}
+
+// Keep the original SHA in the plan ID, receipts and evidence even after metadata-only commits.
+async function metapackageBaseline(request, frozenSha, cache) {
+    const current = (await request(`/repos/${OWNER}/diplodoc/branches/master`)).commit.sha;
+    await assertSamePackageInputs(frozenSha, current, request, cache);
+    return frozenSha;
+}
+
+module.exports = {packageRegistrationsAt, assertSamePackageInputs, metapackageBaseline};

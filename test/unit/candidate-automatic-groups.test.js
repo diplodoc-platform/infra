@@ -34,6 +34,107 @@ const select = (api, variables = env, options) =>
 const revalidate = (plan, variables, api) =>
     inRepository(() => revalidateSources(plan, variables, api.request, api.evidence));
 
+// A metadata-only push can happen either before selection or between its two reads.
+function advanceMeta(api, frozenSha, {after = 0, change} = {}) {
+    const next = 'e'.repeat(40);
+    let reads = 0;
+    const prefix = '/repos/diplodoc-platform/diplodoc/';
+    const original = api.request;
+    api.request = async (path) => {
+        if (path === prefix + 'branches/master' && ++reads > after) return {commit: {sha: next}};
+        if (!path.startsWith(prefix + 'git/trees/' + next)) return original(path);
+        const snapshot = await original(path.replace(next, frozenSha));
+        if (path.endsWith('?recursive=1')) change?.(snapshot);
+        return snapshot;
+    };
+}
+
+async function refreshedGroup() {
+    const api = apiFixture();
+    api.addPull('alpha', 1);
+    const plan = await select(api);
+    const variables = {
+        ...env,
+        GITHUB_REPOSITORY: 'diplodoc-platform/infra',
+        GITHUB_REF: 'refs/heads/master',
+        DEPENDENCY_TRAIN_REFRESH_RECEIPT: JSON.stringify({
+            toolSha: plan.toolSha,
+            metapackageSha: plan.metapackageSha,
+            cliSha: plan.cli.sha,
+            dependency: plan.cohort.dependency,
+            sources: plan.selected,
+            baseline: plan.cohort.baseline || [],
+        }),
+    };
+    return {api, plan, variables};
+}
+
+test('Morning keeps the original plan through metadata-only pushes during selection and publish', async () => {
+    for (const after of [0, 1, 2]) {
+        const {api, plan, variables} = await refreshedGroup();
+        advanceMeta(api, plan.metapackageSha, {after});
+        const selected = await select(api, variables);
+        assert.equal(selected.id, plan.id);
+        assert.equal(selected.metapackageSha, plan.metapackageSha);
+        assert.deepEqual(selected.graph, plan.graph);
+        await revalidate(selected, variables, api);
+    }
+});
+
+test('Automatic publication without Refresh checks live inputs, and a receipt cannot be rebound', async () => {
+    const {api, plan, variables} = await refreshedGroup();
+    advanceMeta(api, plan.metapackageSha);
+    await revalidate(plan, env, api);
+    const changed = {...plan, metapackageSha: 'e'.repeat(40)};
+    changed.id = planId(changed);
+    await assert.rejects(revalidate(changed, variables, api), /Canonical cohort metapackageSha/);
+    const other = await refreshedGroup();
+    advanceMeta(other.api, other.plan.metapackageSha, {
+        change: ({tree}) => {
+            tree[0].sha = 'f'.repeat(40);
+        },
+    });
+    await assert.rejects(revalidate(other.plan, env, other.api), /diplodoc package input changed/);
+});
+
+test('Morning rejects a changed gitlink even outside the selected package, including at publication', async () => {
+    for (const after of [0, 1, 2]) {
+        const {api, plan, variables} = await refreshedGroup();
+        advanceMeta(api, plan.metapackageSha, {
+            after,
+            change: ({tree}) => {
+                tree.find((entry) => entry.path === 'packages/unrelated').sha = 'd'.repeat(40);
+            },
+        });
+        const error = /diplodoc package input changed.*packages\/unrelated/;
+        if (after === 2)
+            await assert.rejects(revalidate(await select(api, variables), variables, api), error);
+        else await assert.rejects(select(api, variables), error);
+    }
+});
+
+test('Morning fails closed on a truncated snapshot and still pins CLI and source heads', async () => {
+    const {api, plan, variables} = await refreshedGroup();
+    const original = api.request;
+    advanceMeta(api, plan.metapackageSha, {
+        change: (tree) => {
+            tree.truncated = true;
+        },
+    });
+    await assert.rejects(select(api, variables), /Incomplete metapackage tree/);
+    api.request = original;
+    advanceMeta(api, plan.metapackageSha);
+    const advanced = api.request;
+    api.request = (path) =>
+        path.endsWith('/cli/branches/master') ? {commit: {sha: 'c'.repeat(40)}} : advanced(path);
+    await assert.rejects(select(api, variables), /CLI advanced/);
+    api.request = advanced;
+    const changed = structuredClone(plan);
+    changed.selected[0].sha = 'f'.repeat(40);
+    changed.id = planId(changed);
+    await assert.rejects(revalidate(changed, variables, api), /Canonical cohort selected/);
+});
+
 test('Morning batches whole independent groups, rechecks canonical inputs and keeps fallbacks single', async () => {
     const api = apiFixture();
     const first = api.addPull('alpha', 1, {dependency: '@types/a'});

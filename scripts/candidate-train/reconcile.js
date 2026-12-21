@@ -14,6 +14,7 @@ const {
     buildOrder,
     validatePlan,
 } = require('./common');
+const {metapackageBaseline} = require('./metapackage');
 const {approvalRepositories} = require('./approval-scope');
 const {planTrain, assess} = require('./plan');
 const {readPolicy} = require('./prepare-lock');
@@ -303,17 +304,13 @@ async function publishReconciliation(report, env, request = github) {
     const opened = [];
     for (const {item, appAuthored} of publications) {
         if (env.DEPENDENCY_TRAIN_INLINE_REFRESH === 'true') {
-            for (const [repo, sha] of [
-                ['cli', plan.cli.sha],
-                ['diplodoc', plan.metapackageSha],
-            ]) {
-                const current = await reader(`/repos/${OWNER}/${repo}/branches/master`);
-                assert.equal(
-                    current.commit.sha,
-                    sha,
-                    `${repo}: baseline advanced before reconciliation`,
-                );
-            }
+            const current = await reader(`/repos/${OWNER}/cli/branches/master`);
+            assert.equal(
+                current.commit.sha,
+                plan.cli.sha,
+                'cli: baseline advanced before reconciliation',
+            );
+            await metapackageBaseline(reader, plan.metapackageSha);
         }
         opened.push(
             await openReconciliation(

@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {OWNER, REPO, SHA, github, pages, fileAt, read} = require('./common');
+const {assertSamePackageInputs} = require('./metapackage');
 const {planTrain} = require('./plan');
 const {applyRefresh, refreshOptions} = require('./refresh');
 const {BOT, preparedBranch, isPreparedSource, verifyRegistryChanges} = require('./prepare-policy');
@@ -180,7 +181,7 @@ async function publishPreparation(plan, locks, env, request = github, hooks = {}
         request(route, {...options, token: env.TRAIN_REFRESH_TOKEN});
     const appRequest = preparedAppRequest(env, request);
     const canonical = await canonicalPlan(env, reader, undefined, options);
-    assert.equal(canonical.metapackageSha, plan.metapackageSha);
+    await assertSamePackageInputs(plan.metapackageSha, canonical.metapackageSha, reader);
     assert.deepEqual(canonical.group, plan.group, 'Selection changed; rerun Refresh');
 
     const {group} = canonical;
