@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {createHash} = require('node:crypto');
+const {setTimeout: delay} = require('node:timers/promises');
 const {buildEdges} = require('./model');
 const {
     MAX_COHORT_SIZE,
@@ -196,12 +197,51 @@ function validateWaves(plan) {
     assert.deepEqual(plan.selected.map(identity), waves[selection.wave - 1] || []);
 }
 
+function transientReadError(error) {
+    return (
+        error.name === 'TimeoutError' ||
+        [
+            'ECONNRESET',
+            'ETIMEDOUT',
+            'EAI_AGAIN',
+            'UND_ERR_CONNECT_TIMEOUT',
+            'UND_ERR_SOCKET',
+        ].includes(error.cause?.code || error.code)
+    );
+}
+
+// A 403 alone usually means permissions. Retry only with evidence of throttling.
+async function retryDelay(response, attempt) {
+    const {status, headers} = response;
+    const hint = headers?.get('retry-after');
+    const exhausted = headers?.get('x-ratelimit-remaining') === '0';
+    if (status === 403 && !exhausted && hint == null) {
+        const detail = await response.json().catch(() => null);
+        if (!/\brate limit exceeded|secondary rate limit/i.test(detail?.message)) return;
+    } else if (![403, 408, 429, 500, 502, 503, 504].includes(status)) return;
+
+    const limited = status === 403 || status === 429;
+    let wait = 1000 * 2 ** attempt;
+    if (hint != null) {
+        const retryAfter = /^\d+$/.test(hint) ? Number(hint) * 1000 : Date.parse(hint) - Date.now();
+        if (!Number.isFinite(retryAfter)) return;
+        wait = Math.max(wait, retryAfter);
+    }
+    const reset = exhausted && headers.get('x-ratelimit-reset');
+    if (reset) {
+        if (!/^\d+$/.test(reset)) return;
+        wait = Math.max(wait, Number(reset) * 1000 - Date.now() + 1000);
+    } else if (limited && hint == null) wait = 60_000 * 2 ** attempt;
+    return wait;
+}
+
 async function github(
     route,
     {token = process.env.GH_TOKEN, method = 'GET', body, apiVersion} = {},
+    {send = fetch, sleep = delay} = {},
 ) {
     assert.ok(route.startsWith('/repos/') || route === '/user' || route === '/graphql');
-    const response = await fetch(`https://api.github.com${route}`, {
+    const options = {
         method,
         headers: {
             Accept: 'application/vnd.github+json',
@@ -212,14 +252,42 @@ async function github(
         },
         body: body === undefined ? undefined : JSON.stringify(body),
         redirect: 'error',
-        signal: AbortSignal.timeout(30_000),
-    });
-    if (!response.ok) {
-        const error = new Error(`GitHub ${method} ${route.split('?')[0]}: HTTP ${response.status}`);
-        error.status = response.status;
-        throw error;
+    };
+    const operation = `GitHub ${method} ${route.split('?')[0]}`;
+    let remaining = 180_000;
+    for (let attempt = 0; ; attempt++) {
+        let wait;
+        let failure;
+        try {
+            const response = await send(`https://api.github.com${route}`, {
+                ...options,
+                signal: AbortSignal.timeout(30_000),
+            });
+            if (response.ok) return response.status === 204 ? null : await response.json();
+
+            failure = new Error(`${operation}: HTTP ${response.status}`);
+            failure.status = response.status;
+            if (method === 'GET') {
+                wait = await retryDelay(response, attempt);
+                if (wait != null && !response.bodyUsed) await response.body?.cancel();
+            }
+        } catch (error) {
+            // A write may already have reached GitHub, even after a timeout.
+            if (method !== 'GET' || !transientReadError(error)) throw error;
+            failure = error;
+            wait = 1000 * 2 ** attempt;
+        }
+        if (wait == null || attempt >= 2 || wait > remaining) {
+            if (wait != null && failure.status)
+                failure.message += ` (retry in ${Math.ceil(wait / 1000)}s)`;
+            throw failure;
+        }
+        remaining -= wait;
+        console.warn(
+            `${operation}: ${failure.status || failure.name}, retry ${attempt + 1}/2 in ${wait}ms`,
+        );
+        await sleep(wait);
     }
-    return response.status === 204 ? null : response.json();
 }
 
 async function pages(route, request = github) {

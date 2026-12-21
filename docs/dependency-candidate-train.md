@@ -680,6 +680,18 @@ refreshes or replaces source PRs, its workflow receipt binds the previous
 source identities and the updated heads. The publisher rechecks the final
 group and closes the stale candidate only after publishing its replacement.
 
+Morning keeps the original metapackage SHA and plan ID across metadata-only
+commits. Refresh, automatic selection and publication compare every registered
+package path, repository and gitlink SHA with the live master using the same
+check as Merge candidates. Any changed registration or incomplete tree stops
+the run. Rebuild the train on the new baseline after a package change. CLI,
+tooling and source head/base SHAs must still match exactly.
+
+The train's GitHub client retries transient GET failures at most twice, with
+a total sleep budget of three minutes per request. A 403 needs an explicit
+throttling signal. If GitHub asks for a longer wait, retry the failed job
+after the limit resets. API writes are never replayed by this retry policy.
+
 Morning waits for CI on the refreshed source SHAs before planning alignment.
 It can prepare a source PR for the reviewed `fast-xml-parser` patch when the
 same package context in the frozen CLI lock has a newer compatible patch and
