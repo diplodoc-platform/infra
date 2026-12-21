@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const {approvalNotice, approveVerified} = require('../../scripts/candidate-train/approve');
 const {approvalRepositories} = require('../../scripts/candidate-train/approval-scope');
 const {automaticMergeAllowed} = require('../../scripts/candidate-train/verified-automation');
-const {mergeTrain} = require('../../scripts/candidate-train/merge');
+const {mergeTrain, readinessNotice} = require('../../scripts/candidate-train/merge');
 const {fixture} = require('./candidate-merge.test');
 
 const tests = [];
@@ -223,6 +223,58 @@ function automaticFixture() {
     prepared.head.ref = `codex/dependency-group-${'a'.repeat(24)}`;
     return context;
 }
+
+test('automatic Preview reports exact failing CLI checks before a snapshot exists', async () => {
+    const {env, f, merge, run} = automaticFixture();
+    await run();
+    const names = ['test (macos-latest, 24)', 'integration test (macos-latest, 24)'];
+    f.evidence.fetchRequiredChecks = async () => names.map((context) => ({context, appId: 15368}));
+    for (const name of names) {
+        const check = {
+            ...f.checks.find((c) => c.name === 'Quality'),
+            name,
+            id: 20,
+            conclusion: 'cancelled',
+        };
+        f.checks.push(check, {...check, id: 21, head_sha: '0'.repeat(40), conclusion: 'success'});
+    }
+    await assert.rejects(merge(false), (error) => {
+        const notice = readinessNotice(undefined, error, env);
+        assert.equal(notice.candidateNumber, f.candidate.number);
+        assert.equal(notice.candidateSha, f.candidate.sha);
+        assert.equal(notice.trainId, f.plan.id);
+        assert.equal(notice.requestCheckId, 0);
+        assert.equal(
+            notice.reason,
+            'CLI checks: test macos-latest 24 - cancelled / integration test macos-latest 24 - cancelled',
+        );
+        for (const key of [
+            'AUTOMATIC_CANDIDATE_SHA',
+            'CONFIRM_TRAIN_ID',
+            'AUTOMATIC_CHECK_ID',
+            'CANDIDATE_PR',
+        ]) {
+            const stale = readinessNotice(undefined, error, {...env, [key]: '99'});
+            assert.equal(stale.candidateSha, undefined);
+            assert.equal(stale.trainId, undefined);
+        }
+        return true;
+    });
+    assert.deepEqual(f.writes, []);
+});
+
+test('missing Dependency Review cannot be replaced by another publisher or an older passing run', async () => {
+    const {env, f, merge, run} = automaticFixture();
+    await run();
+    const check = f.checks.find((c) => c.name === 'Dependency Review');
+    check.app = {id: 123};
+    await assert.rejects(merge(false), /Dependency Review - missing/);
+    check.app = {id: 15368};
+    f.checks.push({...check, id: 30, conclusion: 'failure'});
+    await assert.rejects(merge(false), /Dependency Review - failure/);
+    assert.equal(readinessNotice(undefined, new Error('unverified'), env).candidateSha, undefined);
+    assert.deepEqual(f.writes, []);
+});
 
 test('verified opt-in approves mixed sources independently and merges only their exact heads', async () => {
     const {scope, run, merge, f, reviews, writes} = automaticFixture();
