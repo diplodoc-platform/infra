@@ -52,11 +52,13 @@ function validateProposal(
     proposal,
 ) {
     const {repo, baseSha} = location;
+    const recovery = group.replacements?.find((item) => item.repo === repo && item.baseSha);
     const updated = preparation(
         manifest,
         oldLock,
         group.dependency,
         Boolean(group.pinSeed),
+        recovery?.originalRange,
     ).manifest;
     const manifestChanged = updated !== manifest;
     if (manifestChanged) assertUnregisteredPin(repo, group.dependency.name, registry);
@@ -66,7 +68,6 @@ function validateProposal(
         'Unexpected prepared manifest',
     );
     validatePreparedLock(manifest, oldLock, newLock, group.dependency, updated);
-    const recovery = group.replacements?.find((item) => item.repo === repo && item.baseSha);
     if (recovery)
         assert.equal(
             newLock.packages[`node_modules/${group.dependency.name}`].integrity,
@@ -163,6 +164,8 @@ async function prepareLocks(plan, maxRisk, request, generate = generateLock) {
             previousLock,
             group.dependency,
             Boolean(group.pinSeed),
+            group.replacements?.find((previous) => previous.repo === item.repo && previous.baseSha)
+                ?.originalRange,
         ).manifest;
         const proposal = desired === before ? undefined : desired;
         if (proposal) assertUnregisteredPin(item.repo, group.dependency.name, registry);

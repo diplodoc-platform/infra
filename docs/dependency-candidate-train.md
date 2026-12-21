@@ -596,8 +596,11 @@ Refresh chooses one complete dependency and version group with at least one
 stale, rebaseable, single-commit source PR. It applies the same source
 policy and complete-consumer rules. A native Dependabot PR behind the frozen
 master can retry a completed required check failure by rebasing. Every required
-check must have finished on the old head with success or failure. Missing,
-pending, cancelled and skipped checks block this retry.
+applicable check must have finished on the old head with success or failure.
+For Node matrix migrations, Refresh reads both workflow revisions and verifies
+all three old GitHub Actions jobs. It accepts a missing Build Storybook job
+only alongside that migration when its workflow was added after the old base.
+Other missing, pending, cancelled and skipped checks block this retry.
 For stale PRs, it compares the registered package version with current master,
 since that is the destination of the rebase.
 Before any write it recomputes the expected Git trees and checks the baseline
@@ -613,6 +616,12 @@ It can use an already-updated baseline consumer or proceed to the next eligible
 group within the requested scope. The dry run lists these PRs. A live run
 rechecks their refs and tree proof before closing them without merging or
 deleting branches. Only the final eligible group proceeds to preparation.
+
+Components has one additional retry case. Both corpus builds must fail at the
+same ReactCurrentBatchConfig error and stack frames during the failed steps.
+All four jobs must match the failed attempt and head. A short-lived App token
+with Actions read access to Components is used only for the two logs on
+infra master. Unavailable or inconsistent evidence blocks this retry.
 
 For an otherwise eligible stale Dependabot source, Refresh can also use
 Testpack's verified baseline mismatch to prepare the group. The finding must
@@ -731,12 +740,16 @@ group seeded by a real Dependabot PR. Before running npm, it checks the pinned
 baseline, the declared ranges, and open PRs in every missing repository. It
 generates changes for that group only and preserves unrelated lock entries.
 When a stale single-commit Dependabot PR has a confirmed merge conflict,
-Refresh can use its target to prepare a replacement on current master. Only a
-change to the root `package-lock.json` qualifies. Refresh checks the author and
+Refresh can use its target to prepare a replacement on current master. The
+root lockfile must change. A matching root manifest change may narrow one
+existing caret or tilde range to the target within that range, or move an
+unregistered exact pin by a patch while keeping it exact. The declaration
+must be unchanged on master. Refresh regenerates both files and binds the
+replacement commit to the original PR and SHA. Refresh checks the author and
 parent of the exact commit. It never writes to the original branch or accepts its
 CI as proof. The new bot PR needs its own checks and matching archive integrity.
 
-Direct updates must still satisfy the current manifest. For a transitive
+Lock-only direct updates must still satisfy the current manifest. For a transitive
 update, only a single reachable leaf at the root of node_modules can be
 rebuilt. Refresh resolves it independently from npm and checks every parent
 range. An older parent PR can remain open if its upgrade requires the leaf to

@@ -652,7 +652,16 @@ test('live Morning repairs sources while dry runs and untrusted refs stay read-o
         toJSON: JSON.stringify,
     };
 
+    context.needs = {discover: {result: 'success'}};
+    context.cancelled = () => false;
     assert.equal(runInNewContext(jobs.refresh.if, context), true);
+    for (const result of ['skipped', 'failure', 'cancelled']) {
+        assert.equal(
+            runInNewContext(jobs.refresh.if, {...context, needs: {discover: {result}}}),
+            false,
+        );
+    }
+    assert.equal(runInNewContext(jobs.refresh.if, {...context, cancelled: () => true}), false);
     assert.equal(runInNewContext(missing, context), true);
     assert.equal(runInNewContext(direct, context), true);
 
@@ -750,6 +759,26 @@ test('baseline drift waits for verified companion PRs before building CLI', () =
             {...context, needs: {...context.needs, baseline: {result}}},
         );
     const expression = jobs['publish-baseline-alignment'].if;
+    const complete = jobs['complete-baseline-alignment'].if.replaceAll(
+        'needs.publish-baseline-alignment',
+        'needs.publish',
+    );
+    for (const result of ['success', 'skipped', 'failure', 'cancelled']) {
+        assert.equal(
+            runInNewContext(complete, {...context, needs: {...context.needs, publish: {result}}}),
+            result === 'success',
+        );
+        assert.equal(
+            runInNewContext(expression, {
+                ...context,
+                needs: {select: {...context.needs.select, result}},
+            }),
+            result === 'success',
+        );
+    }
+    for (const condition of [expression, complete]) {
+        assert.equal(runInNewContext(condition, {...context, cancelled: () => true}), false);
+    }
     assert.equal(runInNewContext(expression, context), true);
     assert.equal(build('skipped'), false);
     assert.equal(build('failure'), false);
@@ -933,6 +962,8 @@ test('Morning prepares one automatic apply group only on master', () => {
     };
     const allowed = (event, dispatch, flag = '') =>
         runInNewContext(gate.if, {
+            needs: {discover: {result: 'success'}},
+            cancelled: () => false,
             github: {...github, ...event},
             inputs: {...inputs, ...dispatch},
             vars: {DEPENDENCY_TRAIN_MORNING_REFRESH_ENABLED: flag},
@@ -959,6 +990,35 @@ test('Morning prepares one automatic apply group only on master', () => {
         'INFRA_APP_PRIVATE_KEY',
     ]);
     const refresh = load('dependency-refresh').jobs;
+    for (const job of [refresh.refresh, refresh['publish-group']]) {
+        const token = job.steps.find((step) => step.id === 'evidence');
+        assert.equal(token.with.repositories, 'components');
+        assert.deepEqual(
+            Object.keys(token.with).filter((key) => key.startsWith('permission-')),
+            ['permission-actions'],
+        );
+        assert.equal(token.with['permission-actions'], 'read');
+        assert.equal(runInNewContext(token.if, {github}), true);
+        assert.equal(
+            runInNewContext(token.if, {github: {...github, ref: 'refs/heads/topic'}}),
+            false,
+        );
+        const readers = job.steps.filter((step) => step.env?.TRAIN_COMPONENT_LOG_TOKEN);
+        assert.equal(readers.length, 1);
+        assert.match(readers[0].run, /candidate-train\/(refresh|prepare-publish)\.js$/);
+    }
+    const publishMissing = refresh['publish-group'].if;
+    for (const result of ['success', 'failure', 'skipped', 'cancelled']) {
+        assert.equal(
+            runInNewContext(publishMissing, {
+                github,
+                inputs,
+                needs: {refresh: {result, outputs: {missing: 'alpha'}}},
+                cancelled: () => false,
+            }),
+            result === 'success',
+        );
+    }
     const inline = {
         inputs: {from_morning: true},
         github: {

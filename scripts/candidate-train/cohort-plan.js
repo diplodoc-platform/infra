@@ -172,6 +172,8 @@ async function planCohort(
                 reconciled,
             },
         );
+        if (assessment.replacementTarget)
+            await assertTransitiveSource(pr, assessment.replacementTarget, request);
         const node = graph.find((item) => item.repo === repo);
         assert.equal(
             node.manifest.version,

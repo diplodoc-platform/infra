@@ -50,13 +50,13 @@ async function assertTransitiveSource(pr, target, request) {
         [pr.base.sha],
     );
     const seed = /\n\nReplaces-Dependabot: #([1-9]\d*) ([a-f0-9]{40})$/.exec(head.commit.message);
-    assert.ok(seed, 'Missing transitive replacement evidence');
+    assert.ok(seed, 'Missing Dependabot replacement evidence');
     const original = await request(`${prefix}/pulls/${seed[1]}`);
     assert.equal(original.user.login, 'dependabot[bot]');
     assert.equal(original.head.repo.full_name, pr.head.repo.full_name);
     assert.ok(original.head.ref.startsWith('dependabot/npm_and_yarn/'));
     assert.equal(original.base.ref, 'master');
-    assert.equal(original.head.sha, seed[2], 'Transitive source changed');
+    assert.equal(original.head.sha, seed[2], 'Dependabot source changed');
 }
 
 function lockedVersion(lock, name) {
@@ -80,7 +80,22 @@ function assertLeaf(entry) {
     );
 }
 
-function preparation(manifest, lock, {name, version}, allowPin = false) {
+// Reconstruct one declaration from trusted master, never copy a PR manifest.
+// A range can only narrow within its existing bounds. Exact patch pins stay exact.
+function recoveryRange(manifest, name) {
+    const sections = SECTIONS.filter((key) => Object.hasOwn(manifest[key] || {}, name));
+    assert.ok(
+        sections.length === 1 && sections[0] !== 'peerDependencies',
+        'Expected one installed declaration',
+    );
+    const range = manifest[sections[0]][name];
+    assert.match(range, /^[~^]?\d+\.\d+\.\d+$/);
+    return range;
+}
+
+function preparation(manifest, lock, {name, version}, allowPin = false, originalRange) {
+    if (originalRange !== undefined)
+        assert.equal(recoveryRange(manifest, name), originalRange, 'Master declaration changed');
     const sections = SECTIONS.filter((section) => Object.hasOwn(manifest[section] || {}, name));
     if (!sections.length) {
         // Only a hoisted leaf with unchanged resolution can be regenerated independently.
@@ -114,6 +129,23 @@ function preparation(manifest, lock, {name, version}, allowPin = false) {
         satisfiesStable(current, `<${version}`),
         'Target must be an upgrade from the installed version',
     );
+    if (originalRange !== undefined) {
+        const operator = STABLE.test(range) ? '' : range[0];
+        const allowed = operator
+            ? satisfiesStable(version, range)
+            : current === range &&
+              current.split('.').slice(0, 2).join('.') === version.split('.').slice(0, 2).join('.');
+        assert.ok(
+            allowed &&
+                satisfiesStable(current, range) &&
+                lock.packages[''][section]?.[name] === range,
+            'Incompatible manifest recovery',
+        );
+        return {
+            section,
+            manifest: {...manifest, [section]: {...manifest[section], [name]: operator + version}},
+        };
+    }
     if (sections.every((key) => satisfiesStable(version, manifest[key][name]))) {
         return {section, manifest};
     }
@@ -302,6 +334,7 @@ module.exports = {
     preparedBranch,
     isPreparedSource,
     lockedVersion,
+    recoveryRange,
     preparation,
     assertUnregisteredPin,
     validatePinSeed,

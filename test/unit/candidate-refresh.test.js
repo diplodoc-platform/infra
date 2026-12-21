@@ -12,6 +12,7 @@ const {
 } = require('../../scripts/candidate-train/prepare-plan');
 const {
     preparedBranch,
+    preparation,
     verifyRegistryChanges,
 } = require('../../scripts/candidate-train/prepare-policy');
 const {
@@ -1310,7 +1311,7 @@ test('a recovered transitive leaf requires a compatible current parent and fresh
         [replacement.head.sha],
     );
     commit.commit.message = 'update';
-    await assert.rejects(resume(), /Missing transitive replacement/);
+    await assert.rejects(resume(), /Missing Dependabot replacement evidence/);
     api.evidence.fetchCheckRuns = async () => ({check_runs: []});
     assert.deepEqual((await resume()).selected, []);
 });
@@ -1462,6 +1463,194 @@ test('keeps a complete group ahead of recovery and retains other consumers in th
     const complete = await run();
     assert.equal(complete.group.dependency.name, '@types/other');
     assert.equal(complete.group.replacements, undefined);
+});
+
+test('only a proven historical Actions matrix can retry a stale source with renamed jobs', async () => {
+    const {canRetryChecks} = require('../../scripts/candidate-train/refresh-checks');
+    const api = apiFixture();
+    const pr = api.addPull('alpha', 7, {stale: true});
+    const current = api.graph.find((n) => n.repo === 'alpha').sha;
+    const names = (node) =>
+        ['ubuntu', 'windows', 'macos'].map((os) => 'test (' + os + '-latest, ' + node + ')');
+    const required = [...names(24), 'Build Storybook', 'Quality'].map((context) => ({
+        context,
+        appId: null,
+    }));
+    const jobs = [...names('22.21.1'), 'Quality'].map((name) => ({
+        name,
+        head_sha: pr.head.sha,
+        status: 'completed',
+        conclusion: 'success',
+        app: {id: 15368},
+    }));
+    const blob = (data) => ({
+        size: 512,
+        encoding: 'base64',
+        content: Buffer.from(JSON.stringify(data)).toString('base64'),
+    });
+    const entry = (path, id) => ({
+        path: '.github/workflows/' + path + '.yml',
+        mode: '100644',
+        type: 'blob',
+        sha: sha(id),
+    });
+    const request = async (route) => {
+        if (route.includes('/git/trees/')) {
+            const old = route.includes(pr.base.sha);
+            return {
+                truncated: false,
+                tree: [
+                    entry('tests', old ? 'd' : 'e'),
+                    ...(old ? [] : [entry('pr-storybook', 'f')]),
+                ],
+            };
+        }
+        if (route.endsWith(sha('f')))
+            return blob({jobs: {build_storybook: {name: 'Build Storybook'}}});
+        return blob({
+            jobs: {
+                test: {
+                    strategy: {
+                        matrix: {
+                            os: ['ubuntu-latest', 'windows-latest', 'macos-latest'],
+                            'node-version': [route.endsWith(sha('d')) ? '22.21.1' : 24],
+                        },
+                    },
+                },
+            },
+        });
+    };
+    const check = (runs = jobs, contexts = required, read = request) =>
+        canRetryChecks(pr, current, {check_runs: runs}, contexts, read);
+    assert.equal(await check(), true);
+    for (const override of [
+        {app: {id: 0}},
+        {head_sha: sha('f')},
+        {conclusion: 'cancelled'},
+        {conclusion: 'skipped'},
+        {status: 'queued'},
+        {name: names(21)[0]},
+    ])
+        assert.equal(await check([{...jobs[0], ...override}, ...jobs.slice(1)]), false);
+    assert.equal(await check(jobs.slice(1)), false);
+    assert.equal(await check([...jobs, jobs[0]]), false);
+    assert.equal(await check([...jobs, {...jobs[0], name: names(24)[0], status: 'queued'}]), false);
+    assert.equal(await check(jobs, [...required, {context: 'Other', appId: null}]), false);
+    assert.equal(await check(jobs, required, async () => ({truncated: true})), false);
+    assert.equal(
+        await check(jobs, required, (route) => request(route.replace(pr.base.sha, current))),
+        false,
+    );
+    api.evidence.fetchCheckRuns = async () => ({check_runs: jobs});
+    api.evidence.fetchRequiredChecks = async () => required;
+    const read = (route) =>
+        (route.includes('/alpha/git/trees/') && route.includes('?recursive=1')) ||
+        /\/blobs\/[def]{40}$/.test(route)
+            ? request(route)
+            : api.request(route);
+    const plan = await planTrain(env, read, api.evidence, {refresh: true});
+    assert.equal(plan.group?.sources[0].refreshTo, current);
+    assert.equal((await planTrain(env, read, api.evidence)).selected.length, 0);
+    pr.base.sha = current;
+    assert.equal(
+        (await planTrain(env, read, api.evidence, {refresh: true, includeCurrent: true})).group,
+        null,
+    );
+});
+
+test('conflict recovery preserves patch pins and refuses a different range or major', () => {
+    const rebuild = (range, version) => {
+        const root = {dependencies: {example: range}};
+        const lock = {packages: {'': root, 'node_modules/example': {version: '1.0.0'}}};
+        return preparation(root, lock, {name: 'example', version}, false, range).manifest
+            .dependencies.example;
+    };
+    assert.equal(rebuild('1.0.0', '1.0.1'), '1.0.1');
+    assert.equal(rebuild('~1.0.0', '1.0.1'), '~1.0.1');
+    assert.throws(() => rebuild('1.0.0', '1.1.0'));
+    assert.throws(() => rebuild('~1.0.0', '1.1.0'));
+    assert.throws(() => rebuild('^1.0.0', '2.0.0'));
+    assert.throws(() => rebuild('*', '1.0.1'));
+});
+
+function conflictingManifest() {
+    const f = conflictingLock();
+    const after = {...f.manifest, devDependencies: {[f.target.name]: '^' + f.target.version}};
+    const next = {...f.proposed, packages: {...f.proposed.packages, '': after}};
+    f.api.addFiles('alpha', f.pr.head.sha, {'package.json': after, 'package-lock.json': next});
+    const request = f.api.request;
+    f.api.request = async (route) =>
+        route.includes('/pulls/7/files?')
+            ? ['package.json', 'package-lock.json'].map((filename) => ({
+                  filename,
+                  status: 'modified',
+              }))
+            : request(route);
+    return {...f, after, next};
+}
+
+test('rebuilds one narrowed direct range and its lock from master with the original archive identity', async () => {
+    const f = conflictingManifest();
+    const plan = await f.run();
+    assert.ok(plan.group, JSON.stringify(plan));
+    assert.deepEqual(plan.group.sources, []);
+    assert.equal(plan.group.replacements[0].originalRange, '^1.0.0');
+    const validate = (manifest, lock) =>
+        validateProposal(
+            plan.group.missing[0],
+            plan.group,
+            f.manifest,
+            f.original,
+            lock,
+            [],
+            'high',
+            manifest,
+        );
+    assert.deepEqual(validate(f.after, f.next).replacementTarget, f.target);
+    assert.throws(() => validate(f.manifest, f.next));
+    const other = structuredClone(f.next);
+    other.packages['node_modules/' + f.target.name].integrity =
+        'sha512-' + Buffer.alloc(64, 2).toString('base64');
+    assert.throws(() => validate(f.after, other), /archive differs/);
+    assert.equal((await f.run({prepareMissing: false})).group, null);
+    f.api.hold(f.pr, f.target);
+    assert.equal((await f.run()).group, null);
+});
+
+test('rejects unrelated edits, wider declarations, stale roots and a moved master declaration', async () => {
+    for (const change of [
+        (f) => {
+            f.after.scripts = {test: 'other'};
+        },
+        (f) => {
+            f.after.devDependencies[f.target.name] = '*';
+        },
+        (f) => {
+            f.after.devDependencies[f.target.name] = '~1.1.0';
+        },
+        (f) => {
+            f.after.devDependencies.other = '1.0.0';
+        },
+        (f) => {
+            f.next.packages[''] = f.manifest;
+        },
+        (f) => {
+            f.next.packages['node_modules/extra'] = {version: '1.0.0'};
+        },
+        (f) =>
+            f.api.addFiles('alpha', f.node.sha, {
+                'package.json': {...f.manifest, devDependencies: {[f.target.name]: '^1.0.1'}},
+                'package-lock.json': f.original,
+            }),
+    ]) {
+        const f = conflictingManifest();
+        change(f);
+        f.api.addFiles('alpha', f.pr.head.sha, {
+            'package.json': f.after,
+            'package-lock.json': f.next,
+        });
+        assert.equal((await f.run()).group, null, String(change));
+    }
 });
 
 module.exports = {tests};
