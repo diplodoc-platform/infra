@@ -95,9 +95,22 @@ jobs:
           cache: ''
           run-install: 'false'
       - run: npm ci --ignore-scripts
+      - name: Read Components comparison evidence
+        if: github.repository == 'diplodoc-platform/infra' && github.ref == 'refs/heads/master'
+        id: evidence
+        # Missing logs block the paired-failure retry only.
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.INFRA_APP_ID }}
+          private-key: ${{ secrets.INFRA_APP_PRIVATE_KEY }}
+          owner: diplodoc-platform
+          repositories: components
+          permission-actions: read
       - name: Select one dependency group
         id: plan
         env:
+          TRAIN_COMPONENT_LOG_TOKEN: ${{ steps.evidence.outputs.token }}
           GH_TOKEN: ${{ github.token }}
           DEPENDENCY_TRAIN_SELECTION_MODE: cohort
           DEPENDENCY_TRAIN_REPOSITORIES: ${{ inputs.repositories || vars.DEPENDENCY_TRAIN_REPOSITORIES }}
@@ -147,6 +160,7 @@ jobs:
     name: Publish missing dependency PRs
     needs: refresh
     if: >-
+      !cancelled() && needs.refresh.result == 'success' &&
       needs.refresh.outputs.missing != '' &&
       github.ref == 'refs/heads/master' &&
       (inputs.from_morning == true || github.event_name == 'schedule' || inputs.dry_run == false)
@@ -169,6 +183,18 @@ jobs:
         with:
           artifact-ids: ${{ needs.refresh.outputs.plan-artifact }}
           merge-multiple: true
+      - name: Read Components comparison evidence
+        if: github.repository == 'diplodoc-platform/infra' && github.ref == 'refs/heads/master'
+        id: evidence
+        # Missing logs block the paired-failure retry only.
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.INFRA_APP_ID }}
+          private-key: ${{ secrets.INFRA_APP_PRIVATE_KEY }}
+          owner: diplodoc-platform
+          repositories: components
+          permission-actions: read
       - name: Generate token scoped to the selected repositories
         id: app
         uses: actions/create-github-app-token@v3
@@ -181,6 +207,7 @@ jobs:
       - name: Revalidate the plan and publish one group
         id: apply
         env:
+          TRAIN_COMPONENT_LOG_TOKEN: ${{ steps.evidence.outputs.token }}
           GH_TOKEN: ${{ github.token }}
           TRAIN_REFRESH_TOKEN: ${{ secrets.INFRA_APPROVER_PAT }}
           TRAIN_GROUP_APP_TOKEN: ${{ steps.app.outputs.token }}

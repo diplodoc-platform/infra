@@ -216,6 +216,7 @@ jobs:
   refresh:
     needs: discover
     if: >-
+      !cancelled() && needs.discover.result == 'success' &&
       github.repository == 'diplodoc-platform/infra' && github.ref == 'refs/heads/master' &&
       ((github.event_name == 'schedule' && vars.DEPENDENCY_TRAIN_MORNING_REFRESH_ENABLED == 'true') ||
        (github.event_name == 'workflow_dispatch' && toJSON(inputs.dry_run) == 'false' &&
@@ -330,6 +331,7 @@ jobs:
   publish-baseline-alignment:
     needs: select
     if: >-
+      !cancelled() && needs.select.result == 'success' &&
       github.repository == 'diplodoc-platform/infra' && github.ref == 'refs/heads/master' &&
       needs.select.outputs['baseline-repositories'] != '' &&
       needs.select.outputs['preparation-available'] == 'true' &&
@@ -375,7 +377,9 @@ jobs:
 
   complete-baseline-alignment:
     needs: [select, publish-baseline-alignment]
-    if: needs.publish-baseline-alignment.result == 'success'
+    if: >-
+      !cancelled() && needs.select.result == 'success' &&
+      needs.publish-baseline-alignment.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     outputs:

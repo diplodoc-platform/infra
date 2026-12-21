@@ -11,12 +11,7 @@ const {
     classifyVersionChange,
 } = require('../dependency-policy-review');
 const {filterEntriesForRepo} = require('../generate-dependency-policy');
-const {
-    fetchRequiredChecks,
-    fetchCheckRuns,
-    deriveChecksGreen,
-    latestRequiredRun,
-} = require('../auto-merge');
+const {fetchRequiredChecks, fetchCheckRuns, deriveChecksGreen} = require('../auto-merge');
 const {
     OWNER,
     SHA,
@@ -42,6 +37,7 @@ const {
 
 const SUMMARY_LIMIT = 100;
 const {batchGroups, combinePlans} = require('./batch');
+const {canRetryChecks} = require('./refresh-checks');
 const {planCohort} = require('./cohort-plan');
 const {changedInput, automaticGroups} = require('./automatic-groups');
 const {declares, dependencyTargets, primaryDependency} = require('./cohort');
@@ -51,6 +47,8 @@ const {DEEP_PROFILES} = require('../dependency-verification-profiles');
 const {
     isPreparedSource,
     preparedBranch,
+    recoveryRange,
+    assertTransitiveSource,
     preparation,
     assertUnregisteredPin,
     validatePreparedLock,
@@ -218,7 +216,17 @@ function assess(
     }
     if (prepared) {
         const target = changedInput(before, after, oldLock, newLock, false, true);
-        const {manifest} = preparation(before, oldLock, target, true);
+        let {manifest} = preparation(before, oldLock, target, true);
+        if (!isDeepStrictEqual(before, after) && !isDeepStrictEqual(after, manifest)) {
+            manifest = preparation(
+                before,
+                oldLock,
+                target,
+                false,
+                recoveryRange(before, target.name),
+            ).manifest;
+            assessment.replacementTarget = target;
+        }
         const changesManifest = manifest !== before;
         if (changesManifest) assertUnregisteredPin(pr.base.repo.name, target.name, registry);
         assert.deepEqual(after, manifest, 'Unexpected prepared manifest');
@@ -421,10 +429,12 @@ async function planTrain(
                 );
                 if (conflict) {
                     assert.ok(
-                        files.length === 1 &&
-                            files[0].filename === 'package-lock.json' &&
-                            files[0].status === 'modified',
-                        'Conflict recovery requires only the root package-lock.json',
+                        files.every((file) => file.status === 'modified') &&
+                            isDeepStrictEqual(files.map((file) => file.filename).sort(), [
+                                'package-lock.json',
+                                ...(files.length === 2 ? ['package.json'] : []),
+                            ]),
+                        'Conflict recovery requires a root lockfile and at most its manifest',
                     );
                     const commit = await request(`/repos/${OWNER}/${repo}/commits/${pr.head.sha}`);
                     assert.equal(commit.sha, pr.head.sha);
@@ -460,6 +470,8 @@ async function planTrain(
                     maxRisk: risk.maxRisk,
                     reconciled: Boolean(reconciliation),
                 });
+                if (assessment.replacementTarget)
+                    await assertTransitiveSource(pr, assessment.replacementTarget, request);
                 const proposedBase = stale
                     ? JSON.parse(await readSource(repo, current, 'package.json'))
                     : after;
@@ -517,14 +529,26 @@ async function planTrain(
                 if (conflict) {
                     // This is a version hint, never a source or evidence of passing CI.
                     assert.equal(workspacePackage.sha, current);
-                    assert.deepEqual(before, after);
                     assert.ok(!input.related, 'A conflicting linked update needs a separate pilot');
-                    validatePreparedLock(before, oldLock, newLock, input);
+                    const originalRange =
+                        files.length === 2 ? recoveryRange(before, input.name) : undefined;
+                    const {manifest} = preparation(before, oldLock, input, false, originalRange);
+                    assert.deepEqual(after, manifest, 'Unexpected conflicting manifest');
+                    if (originalRange !== undefined) {
+                        assertUnregisteredPin(repo, input.name, registry);
+                        assert.equal(
+                            recoveryRange(proposedBase, input.name),
+                            originalRange,
+                            'Master declaration changed',
+                        );
+                    }
+                    validatePreparedLock(before, oldLock, newLock, input, manifest);
                     assert.equal(
                         declares(after, input.name),
                         declares(workspacePackage.manifest, input.name),
                     );
                     conflicts.push({
+                        ...(originalRange ? {originalRange} : {}),
                         repo,
                         number: pr.number,
                         sha: pr.head.sha,
@@ -573,8 +597,7 @@ async function planTrain(
                     repo,
                     'master',
                 );
-                // Only a stale native source can retry failed required CI. Missing,
-                // pending or skipped checks are never evidence, even for a rebase.
+                // Historical CI may only authorize a stale native source to retry.
                 const canRebase = refresh && stale && workspacePackage.sha === current;
                 const retryable =
                     canRebase &&
@@ -585,19 +608,7 @@ async function planTrain(
                 assert.ok(
                     green ||
                         (retryable &&
-                            requiredChecks.length &&
-                            requiredChecks.every((check) => {
-                                const run = latestRequiredRun(
-                                    checks.check_runs,
-                                    check,
-                                    pr.head.sha,
-                                    publisher,
-                                );
-                                return (
-                                    run?.status === 'completed' &&
-                                    ['success', 'failure'].includes(run.conclusion)
-                                );
-                            })),
+                            (await canRetryChecks(pr, current, checks, requiredChecks, request))),
                     'Required exact-head CI is not green',
                 );
                 assert.ok(

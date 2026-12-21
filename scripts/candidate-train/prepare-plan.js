@@ -97,7 +97,14 @@ function recoverConflicts(group, conflicts) {
         if (!seed) requests.push(request);
         else {
             const {sha, baseSha, integrity} = seed;
-            replacements.push({repo, number, sha, baseSha, integrity});
+            replacements.push({
+                repo,
+                number,
+                sha,
+                baseSha,
+                integrity,
+                ...(seed.originalRange ? {originalRange: seed.originalRange} : {}),
+            });
         }
     }
     if (!replacements.length) return;
@@ -306,8 +313,12 @@ async function assertNoCompetingPull(repo, name, pulls, readSource, request, pin
             )
         ) {
             const recovery = proposed.recovery;
-            if (recovery && files.length === 1 && files[0].filename === 'package-lock.json') {
+            if (recovery && files.some((file) => file.filename === 'package-lock.json')) {
                 if (pr.number === recovery.number) {
+                    assert.deepEqual(files.map((file) => file.filename).sort(), [
+                        'package-lock.json',
+                        ...(recovery.originalRange ? ['package.json'] : []),
+                    ]);
                     assert.equal(pr.base.sha, recovery.baseSha, 'Conflict base advanced');
                     assert.ok(pr.head.ref.startsWith('dependabot/npm_and_yarn/'));
                     assert.equal(pr.head.sha, recovery.sha, 'Conflict source advanced');
@@ -320,6 +331,7 @@ async function assertNoCompetingPull(repo, name, pulls, readSource, request, pin
                 }
                 if (
                     pr.head.ref.startsWith('dependabot/npm_and_yarn/') &&
+                    files.length === 1 &&
                     compatibleParentUpdate(values, proposed.dependency)
                 )
                     continue;
@@ -360,12 +372,12 @@ async function findPreparation(groups, graph, masters, pulls, readSource, reques
                     `${repo}: update metapackage submodule first`,
                 );
                 const lock = JSON.parse(await readSource(repo, node.sha, 'package-lock.json'));
-                const recovered = group.replacements?.some(
+                const recovered = group.replacements?.find(
                     (item) => item.repo === repo && item.baseSha,
                 );
                 assert.ok(
                     declares(node.manifest, group.dependency.name) ||
-                        (recovered && group.transitive),
+                        (Boolean(recovered) && group.transitive),
                     'Transitive recovery requires a proven conflict',
                 );
                 const {manifest} = preparation(
@@ -373,6 +385,7 @@ async function findPreparation(groups, graph, masters, pulls, readSource, reques
                     lock,
                     group.dependency,
                     Boolean(group.pinSeed),
+                    recovered?.originalRange,
                 );
                 if (manifest !== node.manifest)
                     assertUnregisteredPin(repo, group.dependency.name, registry);

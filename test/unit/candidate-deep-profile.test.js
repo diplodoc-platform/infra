@@ -175,4 +175,83 @@ test('profile coverage only accepts known and sufficiently strong profiles', () 
     assert.throws(() => assertRiskProfile('unknown', 'ecosystem'));
 });
 
+test('only identical timed React failures in the verified reference and candidate may trigger a rebase', async () => {
+    const source = {
+        ...item,
+        repo: 'components',
+        baseSha: 'b'.repeat(40),
+        refreshTo: 'c'.repeat(40),
+    };
+    const meta = 'd'.repeat(40);
+    const log = [
+        "TypeError: Cannot read properties of undefined (reading 'ReactCurrentBatchConfig')",
+        '    at 84472 (/home/runner/work/components/components/metapackage/packages/client/build/server/react.js:31435:402)',
+        '    at __webpack_require__ (/home/runner/work/components/components/metapackage/packages/client/build/server/app.js:37506:31)',
+    ]
+        .map((line) => '2026-12-04T02:34:55.5676607Z ' + line)
+        .join('\n');
+    const step = (name, conclusion = 'success') => ({
+        name,
+        status: 'completed',
+        conclusion,
+        started_at: '2026-12-04T02:34:54Z',
+        completed_at: '2026-12-04T02:34:55Z',
+    });
+    async function inspect(mutate = () => {}, read = async () => log) {
+        const e = mismatchEvidence(source, meta);
+        const stages = [e.prepare, ...e.producers, {name: e.check.name, head_sha: sha}];
+        stages.forEach((job, i) =>
+            Object.assign(job, {
+                id: 120 + i,
+                status: 'completed',
+                run_id: 42,
+                run_attempt: 2,
+                conclusion: i ? 'failure' : 'success',
+                steps: [],
+            }),
+        );
+        stages[1].steps = [
+            step('Build base testpack dependency graph'),
+            step('Build reference HTML and Markdown corpus', 'failure'),
+        ];
+        stages[2].steps = [
+            step('Run standalone candidate checks'),
+            step('Build candidate testpack dependency graph'),
+            step('Build candidate HTML and Markdown corpus', 'failure'),
+        ];
+        stages[3].steps = [step('Require complete builds', 'failure')];
+        mutate(stages);
+        const request = async (route) => (route.endsWith('/42') ? e.run : {jobs: stages});
+        const checks = {check_runs: [e.check]};
+        await assert.rejects(requireDeepProfile(source, checks, request));
+        return canRefreshFailedProfile(source, meta, checks, request, read);
+    }
+    assert.equal(await inspect(), true);
+    for (const mutate of [
+        (jobs) => jobs[1].run_attempt++,
+        (jobs) => jobs[3].id++,
+        (jobs) => jobs[2].run_id++,
+        (jobs) => (jobs[1].head_sha = source.baseSha),
+        (jobs) => (jobs[2].steps[0].conclusion = 'skipped'),
+        (jobs) => (jobs[1].steps[1].started_at = '2026-12-04T02:34:58Z'),
+        (jobs) => jobs[2].steps.push(step('other', 'failure')),
+        (jobs) => jobs.push(jobs[2]),
+    ])
+        assert.equal(await inspect(mutate), false, String(mutate));
+    for (const other of [
+        '',
+        log.replace('ReactCurrentBatchConfig', 'Other'),
+        log.replace('31435', '31436'),
+        log + '\n' + log,
+    ]) {
+        assert.equal(await inspect(undefined, async (id) => (id === 121 ? other : log)), false);
+    }
+    assert.equal(
+        await inspect(undefined, async () => {
+            throw new Error('expired');
+        }),
+        false,
+    );
+});
+
 module.exports = {tests, comparisonEvidence, mismatchEvidence, mismatchRequest};

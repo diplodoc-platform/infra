@@ -2,6 +2,8 @@
 
 const assert = require('node:assert/strict');
 const {createHash} = require('node:crypto');
+const {execFile} = require('node:child_process');
+const {promisify} = require('node:util');
 const {pages, SHA} = require('./common');
 const {DEEP_PROFILES} = require('../dependency-verification-profiles');
 
@@ -122,8 +124,102 @@ function matchesWorkspaceFailure(job, run) {
     return job.conclusion === 'success';
 }
 
+// Read only this public workflow's logs. Never propagate gh errors (they may
+// contain signed download URLs) or pass a write credential to the subprocess.
+async function readComponentLog(id) {
+    const token = process.env.TRAIN_COMPONENT_LOG_TOKEN;
+    if (!token || !Number.isSafeInteger(id) || id < 1) return '';
+    const {stdout} = await promisify(execFile)(
+        'gh',
+        [
+            'api',
+            '--hostname',
+            'github.com',
+            '/repos/diplodoc-platform/components/actions/jobs/' + id + '/logs',
+        ],
+        {
+            env: {PATH: process.env.PATH, HOME: process.env.HOME, GH_TOKEN: token},
+            timeout: 30000,
+            maxBuffer: 8 * 1024 * 1024,
+        },
+    );
+    return stdout;
+}
+
+function corpusFailure(log, step) {
+    const lines = log.split(/\r?\n/);
+    const message =
+        "TypeError: Cannot read properties of undefined (reading 'ReactCurrentBatchConfig')";
+    const errors = lines.filter((line) => /^\S+ \w*Error: /.test(line));
+    if (errors.length !== 1 || !errors[0].endsWith(' ' + message)) return;
+    const time = Date.parse(errors[0].split(' ')[0]);
+    if (
+        !(
+            time >= Date.parse(step.started_at) - 1000 &&
+            time <= Date.parse(step.completed_at) + 1000
+        )
+    )
+        return;
+    const i = lines.indexOf(errors[0]);
+    const frames = lines
+        .slice(i + 1, i + 3)
+        .map((line) => line.replace(/^\S+\s+at /, ''))
+        .join('\n');
+    if (
+        /^\d+ \(\/home\/runner\/work\/components\/components\/metapackage\/packages\/client\/build\/server\/react\.js:\d+:\d+\)\n__webpack_require__ \(\/home\/runner\/work\/components\/components\/metapackage\/packages\/client\/build\/server\/app\.js:\d+:\d+\)$/.test(
+            frames,
+        )
+    )
+        return frames;
+}
+
+async function sameCorpusFailure(item, stages, run, readLog) {
+    if (
+        item.prepared ||
+        item.repo !== 'components' ||
+        stages.some(
+            (job) =>
+                job.run_id !== run.id ||
+                job.run_attempt !== run.run_attempt ||
+                !Number.isSafeInteger(job.id),
+        ) ||
+        new Set(stages.map((job) => job.id)).size !== 4
+    )
+        return false;
+    const [prepare, reference, candidate, comparison] = stages;
+    if (
+        prepare.conclusion !== 'success' ||
+        !failedOnlyAt(comparison, 'Require complete builds') ||
+        !failedOnlyAt(reference, 'Build reference HTML and Markdown corpus') ||
+        !failedOnlyAt(candidate, 'Build candidate HTML and Markdown corpus') ||
+        !exactStep(reference, 'Build base testpack dependency graph', 'success') ||
+        !exactStep(candidate, 'Build candidate testpack dependency graph', 'success') ||
+        !exactStep(candidate, 'Run standalone candidate checks', 'success')
+    )
+        return false;
+    try {
+        const [left, right] = await Promise.all(
+            [reference, candidate].map(async (job) =>
+                corpusFailure(
+                    await readLog(job.id),
+                    job.steps.find((step) => step.conclusion === 'failure'),
+                ),
+            ),
+        );
+        return Boolean(left && left === right);
+    } catch {
+        return false;
+    }
+}
+
 // A failed comparison may authorize one rebase, never a build or merge.
-async function canRefreshFailedProfile(item, metapackageSha, checks, request) {
+async function canRefreshFailedProfile(
+    item,
+    metapackageSha,
+    checks,
+    request,
+    readLog = readComponentLog,
+) {
     if (
         !needsDeepProfile(item) ||
         !SHA.test(item.refreshTo || '') ||
@@ -142,12 +238,21 @@ async function canRefreshFailedProfile(item, metapackageSha, checks, request) {
     });
     const prepare = stages.filter((job) => job.name === PREPARE);
     if (prepare.length === 1 && prepare[0].conclusion === 'success') {
-        return [PREPARE, ...PRODUCERS, COMPARISON].every((name) => {
+        const matched = [];
+        const valid = [PREPARE, ...PRODUCERS, COMPARISON].every((name) => {
             const jobs = stages.filter((job) => job.name === name);
             const [job] = jobs;
             if (jobs.length !== 1 || job.head_sha !== item.sha || job.status !== 'completed')
                 return false;
             if (name === COMPARISON && !check.details_url.endsWith(`/job/${job.id}`)) return false;
+            matched.push(job);
+            return true;
+        });
+        if (!valid) return false;
+        if (matched[1].conclusion === 'failure' && matched[2].conclusion === 'failure')
+            return sameCorpusFailure(item, matched, run, readLog);
+        return matched.every((job) => {
+            const {name} = job;
             if (item.prepared) return matchesWorkspaceFailure(job, run);
             return job.conclusion === (name === COMPARISON ? 'failure' : 'success');
         });
