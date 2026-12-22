@@ -1,0 +1,51 @@
+name: Retry unassigned macOS jobs
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Report eligible jobs without restarting them
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: retry-macos-jobs
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: >-
+      github.repository == 'diplodoc-platform/infra' && github.ref == 'refs/heads/master' &&
+      (vars.MACOS_RUNNER_RETRY_ENABLED == 'true' ||
+       (github.event_name == 'workflow_dispatch' && inputs.dry_run == true))
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: diplodoc-platform/setup-node-action@v1
+        with:
+          node-version: '24'
+          cache: ''
+          run-install: 'false'
+      - uses: actions/create-github-app-token@v3
+        id: app
+        with:
+          app-id: ${{ secrets.INFRA_APP_ID }}
+          private-key: ${{ secrets.INFRA_APP_PRIVATE_KEY }}
+          owner: diplodoc-platform
+          permission-actions: ${{ inputs.dry_run == true && 'read' || 'write' }}
+          permission-checks: read
+          permission-pull-requests: read
+          permission-contents: read
+      - name: Check hosted runner allocation
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          DRY_RUN: ${{ inputs.dry_run == true }}
+        run: node scripts/workflows/retry-macos-jobs.js
