@@ -145,6 +145,22 @@ Both lists are merged during distribution. Entries with expired `until` dates ar
 - Fast pre-commit checking
 - Runs unit tests when test/source files change
 
+### Retrying unassigned macOS jobs
+
+Run [Retry unassigned macOS jobs](.github/workflows/retry-macos-jobs.yml) on
+`infra/master` with `dry_run=true` to preview matches in the run summary.
+Set the Actions variable `MACOS_RUNNER_RETRY_ENABLED=true` in infra or the
+organization to allow live retries every 15 minutes. Set it to `false` to stop.
+Manual runs default to read-only. No consumer workflow changes are required.
+
+The existing GitHub App needs Actions write access and read access to Checks,
+Contents and Pull requests. Its installation determines repository coverage.
+The scan looks back 24 hours for failed runs. It checks the current PR head or
+ref, the latest attempt and GitHub's hosted allocation failure annotation.
+Only cancelled macOS jobs with no runner and no steps qualify. It requests
+one job per run attempt. GitHub may also rerun its dependants. The limit is
+four attempts including the original run and any manual retries.
+
 ### SonarCloud
 
 Scaffolding provides optional SonarCloud integration:
