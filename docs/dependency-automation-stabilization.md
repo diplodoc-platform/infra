@@ -309,6 +309,11 @@ distribution, schedules, live merge, or CI-gate mutations.
    explicitly scoped rollout. GitHub auto-merge uses rebase and waits for
    required checks and reviews. Set `auto_merge: false` for a repository
    requiring manual review. Testpack uses this override.
+   Follow the issue linked by **Prepare repository list** in infra. Each job
+   reports its result there. GitHub renders the referenced PRs with their live
+   states, including later manual merges. The Actions summary is a snapshot.
+   A rerun reuses the open issue for that run. Close it when the rollout is done.
+   A tracking error does not change the distribution or its merge policy.
 4. Review the actual consumer diffs and lockfiles and check CI on each PR head.
    If a required check stays `Expected`, compare the effective ruleset and check
    contexts with the workflow triggers. Required jobs need a result even on a
