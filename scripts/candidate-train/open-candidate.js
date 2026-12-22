@@ -78,7 +78,7 @@ async function preparationStatus(plan, request = github, currentNumber, receipt)
         assert.equal(plan.metapackageSha, receipt.metapackageSha);
         assert.deepEqual(primaryDependency(plan), receipt.dependency);
         const primary = transitiveGroup(plan)
-            ? plan.selected
+            ? plan.selected.filter((item) => !item.alignmentInputs)
             : plan.selected.filter(
                   ({repo, manifest}) =>
                       !plan.cohort.companions?.includes(repo) &&

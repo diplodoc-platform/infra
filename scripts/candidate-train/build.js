@@ -395,7 +395,10 @@ function cloneAt(node, destination) {
 
 /** Check the common build input and its canonical tree, including dev-only inputs. */
 function verifyCohortInput(plan, node, lock, directory) {
-    if (transitiveGroup(plan) && plan.cohort.companions.includes(node.repo)) {
+    const transitive = transitiveGroup(plan) && plan.cohort.companions.includes(node.repo);
+    const alignment =
+        transitive && plan.selected.find((item) => item.repo === node.repo)?.alignmentInputs;
+    if (transitive && !alignment) {
         const {name, version} = plan.cohort.dependency;
         const owned = reachable(lock);
         const paths = [...owned].filter((key) => packageName(key) === name);
@@ -424,7 +427,7 @@ function verifyCohortInput(plan, node, lock, directory) {
         }
         return;
     }
-    const targets = sharedDependenciesFor(plan, node.repo);
+    const targets = alignment || sharedDependenciesFor(plan, node.repo);
     if (!targets.length) return;
     for (const {name, version} of targets)
         assert.equal(

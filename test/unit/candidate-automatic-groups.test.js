@@ -11,6 +11,13 @@ const {planId, validatePlan} = require('../../scripts/candidate-train/common');
 const {revalidateSources} = require('../../scripts/candidate-train/publish');
 const {changedInput, automaticGroups} = require('../../scripts/candidate-train/automatic-groups');
 
+const {
+    completePlan,
+    inspectBaselines,
+} = require('../../scripts/candidate-train/baseline-alignment');
+const {reviewTarget} = require('../../scripts/candidate-train/approve');
+const {alignmentBranch} = require('../../scripts/candidate-train/prepare-policy');
+
 const tests = [];
 const test = (name, fn) => tests.push({name, fn});
 const env = {
@@ -454,6 +461,135 @@ function addNested(api, repo, number, stale = false, range = '^3.1.0') {
     api.addFiles(repo, pr.head.sha, head);
     return {pr, head};
 }
+
+function downstreamFixture(range = '^2.0.0', overrides = {}) {
+    const api = apiFixture();
+    addNested(api, 'alpha', 1);
+    const [, beta] = api.graph;
+    const cli = api.graph.at(-1);
+    const name = '@diplodoc/cut-extension';
+    const key = 'node_modules/' + name;
+    const version = '2.0.1';
+    const entry = (v) => ({
+        version: v,
+        resolved: 'https://registry.npmjs.org/' + name + '/-/cut-extension-' + v + '.tgz',
+        integrity: 'sha512-' + Buffer.alloc(64, Number(v.at(-1))).toString('base64'),
+    });
+    beta.manifest.dependencies = {'@diplodoc/alpha': '*', [name]: range};
+    const files = (node, packages) => ({
+        'package.json': node.manifest,
+        'package-lock.json': {lockfileVersion: 3, packages: {'': node.manifest, ...packages}},
+    });
+    const base = files(beta, {
+        'node_modules/@diplodoc/alpha': {version: '1.0.0'},
+        [key]: entry('2.0.0'),
+    });
+    api.addFiles('beta', beta.sha, base);
+    api.addFiles(
+        'cli',
+        cli.sha,
+        files(cli, {
+            ...Object.fromEntries(
+                api.graph
+                    .slice(0, 4)
+                    .map(({manifest}) => ['node_modules/' + manifest.name, manifest]),
+            ),
+            [key]: {...entry(version), ...overrides},
+        }),
+    );
+    return {api, beta, name, version, base};
+}
+
+test('published internal dependencies require an allowed registry identity and unchanged tree', async () => {
+    for (const [range, overrides, error] of [
+        ['2.0.0', {}, /incoming range excludes/],
+        ['^2.0.0', {resolved: 'file:cut-extension.tgz'}, /direct registry dependency/],
+        ['^2.0.0', {integrity: 'sha512-invalid'}, /direct registry dependency/],
+        ['^2.0.0', {hasInstallScript: true}, /provider metadata or dependencies differ/],
+        [
+            '*',
+            {
+                version: '3.0.0',
+                resolved:
+                    'https://registry.npmjs.org/@diplodoc/cut-extension/-/cut-extension-3.0.0.tgz',
+            },
+            /non-major upgrade/,
+        ],
+    ]) {
+        const {api} = downstreamFixture(range, overrides);
+        const plan = await select(api);
+        await assert.rejects(
+            inRepository(() => inspectBaselines(plan, api.request, 'high')),
+            error,
+        );
+    }
+});
+
+test('Morning re-derives a registry alignment alongside a transitive Dependabot source', async () => {
+    const {api, beta, name, version, base} = downstreamFixture();
+    const plan = await select(api);
+    const proposals = await inRepository(() => inspectBaselines(plan, api.request, 'high'));
+    assert.deepEqual(
+        proposals.map(({repo, changes}) => ({repo, changes})),
+        [{repo: 'beta', changes: [{name, from: '2.0.0', to: version}]}],
+    );
+    const [item] = proposals;
+    const pr = api.addPull('beta', 2, {prepared: alignmentBranch(item)});
+    pr.base.repo.full_name = pr.head.repo.full_name;
+    pr.user = {login: 'diplodoc-app[bot]', id: 238451397};
+    api.addFiles('beta', beta.sha, base);
+    const head = {...base, 'package-lock.json': item.lock};
+    api.addFiles('beta', pr.head.sha, head);
+    const source = {repo: 'beta', number: 2, sha: pr.head.sha};
+    const complete = (sources) =>
+        inRepository(() => completePlan(plan, sources, api.request, 'high'));
+    const result = await complete([source]);
+    assert.deepEqual(result.cohort.companions, ['alpha', 'beta']);
+    assert.deepEqual(result.selected[0], plan.selected[0]);
+    assert.deepEqual(result.selected[1].alignmentInputs, [{name, version}]);
+    assert.notEqual(result.id, plan.id);
+    await revalidate(result, env, api);
+    const review = () =>
+        inRepository(() =>
+            reviewTarget(
+                result.selected[1],
+                result,
+                async (route) => {
+                    if (route === '/graphql')
+                        return {
+                            data: {
+                                repository: {
+                                    pullRequest: {
+                                        headRefOid: pr.head.sha,
+                                        baseRefOid: beta.sha,
+                                        reviewDecision: 'REVIEW_REQUIRED',
+                                    },
+                                },
+                            },
+                        };
+                    if (route.includes('/reviews?')) return [];
+                    return api.request(route);
+                },
+                '',
+                api.evidence,
+            ),
+        );
+    assert.equal((await review()).reviewer, 'diplodoc-bot');
+    const invalid = structuredClone(result);
+    invalid.selected[0].alignmentInputs = result.selected[1].alignmentInputs;
+    assert.throws(() => validatePlan(invalid), /Invalid baseline alignment/);
+    const forged = structuredClone(result);
+    forged.selected[1].alignmentInputs[0].version = '2.0.2';
+    await assert.rejects(revalidate(forged, env, api), /Canonical cohort selected changed/);
+    await assert.rejects(complete([]), /every proposed alignment/);
+    await assert.rejects(complete([{...source, sha: 'b'.repeat(40)}]));
+    pr.head.ref = 'codex/dependency-group-' + '0'.repeat(24);
+    await assert.rejects(complete([source]));
+    await assert.rejects(review(), /Alignment branch changed/);
+    pr.head.ref = alignmentBranch(item);
+    api.addFiles('beta', pr.head.sha, base);
+    await assert.rejects(complete([source]), /alignment lock changed/);
+});
 
 test('Morning groups nested copies by exact version, preserves holds and revalidates for publication', async () => {
     const api = apiFixture();
