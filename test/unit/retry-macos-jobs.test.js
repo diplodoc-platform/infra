@@ -37,7 +37,11 @@ const note = {
     annotation_level: 'failure',
     message: 'The job was not acquired by Runner of type hosted even after multiple attempts',
 };
-const pr = {state: 'open', head: {sha, ref: run.head_branch}};
+const pr = {
+    state: 'open',
+    title: 'Update infrastructure to v2.6.0',
+    head: {sha, ref: run.head_branch},
+};
 const prefix = '/repos/diplodoc-platform/client';
 
 function fixture(overrides = {}) {
@@ -64,10 +68,53 @@ test('capacity retry: dry-run selects an exact macOS job without sending writes'
     const result = await scan({get: f.get, now: Date.parse('2026-12-22T13:00:00Z')});
     assert.equal(result.errors, 0);
     assert.equal(result.lines.length, 1);
-    assert.match(result.lines[0], /client.*runs\/12\/job\/42.*aaaaaaaa.*2\/4/);
+    assert.match(
+        result.lines[0],
+        /client#532.*Update infrastructure.*aaaaaaaa.*Would request attempt 2\/4.*runs\/12\/job\/42/,
+    );
+    assert.doesNotMatch(result.lines[0], /attempts\/2/);
     assert.match(decodeURIComponent(f.reads[1]), /status=failure&created=>=2026-12-21T13:00:00/);
     assert.match(f.reads[2], /filter=latest/);
     assert.deepEqual(f.writes, []);
+});
+
+test('capacity retry: stream plain PR details before scanning the next run and link the requested attempt', async () => {
+    const f = fixture({runs: [run, {...run, id: 13}]});
+    const messages = [];
+    const result = await scan({
+        ...f,
+        log: (text) => messages.push(text),
+        get: async (route) => {
+            if (route.includes('/runs/13/')) {
+                assert.equal(messages.length, 1);
+                assert.equal(f.writes.length, 1);
+                return {jobs: []};
+            }
+            return f.get(route);
+        },
+    });
+    assert.equal(result.errors, 0);
+    assert.match(
+        messages[0],
+        /client#532 Update infrastructure.*Requested attempt 2\/4 .*runs\/12\/attempts\/2$/,
+    );
+    assert.doesNotMatch(messages[0], /\]\(|macos-latest|job\/42/);
+    assert.match(
+        result.lines[0],
+        /\[client#532\]\(.*pull\/532\).*\[Requested attempt 2\/4\]\(.*attempts\/2\)/,
+    );
+});
+
+test('capacity retry: log titles cannot inject commands or Markdown', async () => {
+    const messages = [];
+    const result = await scan({
+        ...fixture({
+            pr: {...pr, title: 'unsafe\n::error:: ##[warning] [spoof](https://bad) <img>'},
+        }),
+        log: (line) => messages.push(line),
+    });
+    assert.doesNotMatch(messages[0], /[\r\n]|##\[/);
+    assert.doesNotMatch(result.lines[0], /\[spoof\]|<img>|[\r\n]/);
 });
 
 test('capacity retry: a future workflow with two matching jobs gets one job-specific POST per run', async () => {
@@ -147,6 +194,11 @@ test('capacity retry: push builds require a current ref, and the fourth attempt 
         });
         assert.equal((await scan(f)).errors, 0);
         assert.equal(f.writes.length, expected);
+        if (expected)
+            assert.match(
+                (await scan({...f, retry: async () => {}})).lines[0],
+                /client master.*attempts\/4/,
+            );
     }
 });
 
@@ -160,6 +212,7 @@ test('capacity retry: paginate installation repositories, ignore archived and ex
     });
     const result = await scan({
         ...f,
+        log: (line) => assert.doesNotMatch(line, /client|532|aaaaaaaa|infrastructure|github\.com/),
         get: async (url) => {
             if (url.startsWith('/installation/') && url.endsWith('&page=1'))
                 return {repositories: Array(100).fill({...repo, archived: true})};

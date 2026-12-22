@@ -49,18 +49,18 @@ function unassigned(job, run) {
     );
 }
 
-async function currentHead(get, path, run) {
+async function currentSource(get, path, run) {
     if (!run.head_branch) return false;
     if (run.event.startsWith('pull_request')) {
         const number = run.pull_requests?.[0]?.number;
         if (run.pull_requests?.length !== 1 || !validId(number)) return false;
         const pr = await get(path + '/pulls/' + number);
-        return (
-            pr.state === 'open' && pr.head.sha === run.head_sha && pr.head.ref === run.head_branch
-        );
+        if (pr.state !== 'open' || pr.head.sha !== run.head_sha || pr.head.ref !== run.head_branch)
+            return;
+        return {number, title: pr.title};
     }
     const commit = await get(path + '/commits/' + encodeURIComponent(run.head_branch));
-    return commit.sha === run.head_sha;
+    if (commit.sha === run.head_sha) return {title: run.display_title || run.head_branch};
 }
 
 async function inspect(repo, run, get, retry) {
@@ -84,20 +84,37 @@ async function inspect(repo, run, get, retry) {
             !eligibleRun(latest) ||
             latest.id !== run.id ||
             latest.run_attempt !== run.run_attempt ||
-            latest.head_sha !== run.head_sha ||
-            !(await currentHead(get, path, latest))
+            latest.head_sha !== run.head_sha
         )
             return;
 
+        const source = await currentSource(get, path, latest);
+        if (!source) return;
         if (retry) await retry(`${path}/actions/jobs/${job.id}/rerun`);
         // GitHub starts a new attempt for the whole run. Do not submit a second job against the old attempt.
-        const link = `https://github.com/${owner}/${repo}/actions/runs/${run.id}/job/${job.id}`;
-        const attempt = `${run.run_attempt + 1}/${maxAttempts}`;
-        return `- [${repo} / ${job.labels[0]}](${link}) — ${run.head_sha.slice(0, 8)}, attempt ${attempt}`;
+        return {source, jobId: job.id};
     }
 }
 
-async function scan({get, retry, now = Date.now()}) {
+function formatRetry(repo, run, {source, jobId}, live) {
+    const base = `https://github.com/${owner}/${repo}`;
+    const url = `${base}/actions/runs/${run.id}`;
+    const attempt = run.run_attempt + 1;
+    const link = live ? `${url}/attempts/${attempt}` : `${url}/job/${jobId}`;
+    const action = `${live ? 'Requested' : 'Would request'} attempt ${attempt}/${maxAttempts}`;
+    const label = source.number ? `${repo}#${source.number}` : repo;
+    const ref = source.number ? `[${label}](${base}/pull/${source.number})` : label;
+    // Untrusted PR titles must remain a single line of text in both outputs.
+    const title = (source.title || '').replace(/\s+/gu, ' ').replaceAll('##[', '# #[').trim();
+    const escaped = title.replace(/[&<>`*_~[\]\\!@|]/g, (c) => '&#' + c.charCodeAt(0) + ';');
+    const sha = run.head_sha.slice(0, 8);
+    return {
+        log: `${label} ${title} (${sha}) — ${action} ${link}`,
+        summary: `- ${ref} ${escaped} (\`${sha}\`) — ${live ? '[' + action + '](' + link + ')' : action + ' · [original job](' + link + ')'}`,
+    };
+}
+
+async function scan({get, retry, log = () => {}, now = Date.now()}) {
     const since = encodeURIComponent(new Date(now - 24 * 60 * 60 * 1000).toISOString());
     const lines = [];
     let errors = 0;
@@ -112,23 +129,32 @@ async function scan({get, retry, now = Date.now()}) {
         // Never put private repository metadata in the public Actions summary.
         const visible = repo.private === false;
         const name = visible ? repo.name : 'Private repository';
+        function report(message, summary = '- ' + message) {
+            log(message);
+            lines.push(summary);
+        }
         const path = '/repos/' + owner + '/' + repo.name;
         try {
             const url = `${path}/actions/runs?status=failure&created=%3E%3D${since}`;
             for await (const run of pages(get, url, 'workflow_runs')) {
                 if (!eligibleRun(run)) continue;
                 try {
-                    const line = await inspect(repo.name, run, get, retry);
-                    if (line) lines.push(visible ? line : '- Private repository (details hidden)');
+                    const match = await inspect(repo.name, run, get, retry);
+                    if (!match) continue;
+                    if (!visible) report('Private repository (details hidden)');
+                    else {
+                        const row = formatRetry(repo.name, run, match, Boolean(retry));
+                        report(row.log, row.summary);
+                    }
                 } catch (error) {
                     if (error.status === 404) continue; // Removed run, ref or job.
                     errors++;
-                    lines.push(`- ${name}: run check failed (${error.status || 'API error'})`);
+                    report(`${name}: run check failed (${error.status || 'API error'})`);
                 }
             }
         } catch (error) {
             errors++;
-            lines.push(`- ${name}: scan failed (${error.status || 'API error'})`);
+            report(`${name}: scan failed (${error.status || 'API error'})`);
         }
     }
     return {lines, errors};
@@ -137,7 +163,11 @@ async function scan({get, retry, now = Date.now()}) {
 async function main() {
     const token = process.env.GH_TOKEN;
     const live = process.env.DRY_RUN === 'false' && process.env.GITHUB_ACTIONS === 'true';
+    console.log(
+        live ? 'Scanning for unassigned macOS jobs' : 'Dry run — no retries will be requested',
+    );
     const {lines, errors} = await scan({
+        log: console.log,
         get: (path) => githubData(token, path),
         retry: live
             ? async (path) => {
@@ -152,7 +182,7 @@ async function main() {
         ...(lines.length ? lines : ['No eligible jobs.']),
         '',
     ].join('\n');
-    console.log(text);
+    console.log(lines.length ? `Scan complete. Errors: ${errors}` : 'No eligible jobs.');
     if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, text);
     if (errors) process.exitCode = 1;
 }
