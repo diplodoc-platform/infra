@@ -150,7 +150,8 @@ Both lists are merged during distribution. Entries with expired `until` dates ar
 Run [Retry unassigned macOS jobs](.github/workflows/retry-macos-jobs.yml) on
 `infra/master` with `dry_run=true` to preview matches in the run summary.
 Set the Actions variable `MACOS_RUNNER_RETRY_ENABLED=true` in infra or the
-organization to allow live retries every 15 minutes. Set it to `false` to stop.
+organization to allow live retries every 10 minutes (at :00, :10, :20, :30,
+:40 and :50). Set it to `false` to stop.
 Manual runs default to read-only. No consumer workflow changes are required.
 
 The existing GitHub App needs Actions write access and read access to Checks,
