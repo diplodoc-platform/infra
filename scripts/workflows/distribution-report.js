@@ -1,17 +1,8 @@
-/** Workflow adapter; keeps reporting logic outside YAML. */
-module.exports = async function distributionReport(
-    {github, context, core},
-    env = process.env,
-    files = require('node:fs'),
-) {
-    const fs = files;
-    const path = require('path');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const tracker = require('./distribution-tracker');
 
-    const version = env.VERSION || '';
-    const allRepos = JSON.parse(env.REPOS_JSON || '[]');
-
-    // Read every status-<repo>.json file downloaded into .status/
-    const statusDir = '.status';
+function readStatuses(core, fs, statusDir) {
     const statuses = new Map(); // repo -> payload
     if (fs.existsSync(statusDir)) {
         for (const name of fs.readdirSync(statusDir)) {
@@ -19,12 +10,27 @@ module.exports = async function distributionReport(
             try {
                 const raw = fs.readFileSync(path.join(statusDir, name), 'utf8');
                 const data = JSON.parse(raw);
-                if (data && data.repo) statuses.set(data.repo, data);
+                const attempt = data?.attempt ? data.attempt + '-' : '';
+                if (data?.repo && name === 'status-' + attempt + data.repo + '.json')
+                    tracker.record(statuses, data);
             } catch (err) {
                 core.warning(`Failed to parse ${name}: ${err.message}`);
             }
         }
     }
+
+    return statuses;
+}
+
+/** Workflow adapter; keeps reporting logic outside YAML. */
+module.exports = async function distributionReport(
+    {core},
+    env = process.env,
+    files = require('node:fs'),
+) {
+    const version = env.VERSION || '';
+    const allRepos = JSON.parse(env.REPOS_JSON || '[]');
+    const statuses = readStatuses(core, files, '.status');
 
     // Repos that ended without any status artifact at all are treated
     // as failed (typically: matrix cell crashed before reaching the
@@ -129,6 +135,15 @@ module.exports = async function distributionReport(
         ...rows.map(formatRow),
     ];
 
+    if (/^[1-9]\d*$/.test(env.TRACKING_ISSUE || ''))
+        lines.splice(
+            1,
+            0,
+            '',
+            '[Live PR status](https://github.com/diplodoc-platform/infra/issues/' +
+                env.TRACKING_ISSUE +
+                ')',
+        );
     await core.summary.addRaw(lines.join('\n')).write();
 
     if ((counts.failed || 0) > 0) {
@@ -136,4 +151,19 @@ module.exports = async function distributionReport(
             `${counts.failed} repo(s) failed to distribute. See the summary table above.`,
         );
     }
+};
+
+module.exports.track = async (clients, phase, env = process.env, files = require('node:fs')) => {
+    const repos = JSON.parse(env.REPOS_JSON);
+    assert.ok(
+        Array.isArray(repos) &&
+            repos.length &&
+            repos.every((repo) => /^[a-z0-9][a-z0-9-]*$/.test(repo)),
+    );
+    if (phase === 'start') return tracker.start(clients, repos, env.VERSION);
+    const final = phase === 'final';
+    const statuses = final
+        ? readStatuses(clients.core, files, '.status')
+        : await tracker.progress(clients);
+    return tracker.update(clients, repos, statuses, env.TRACKING_ISSUE, final);
 };
