@@ -4,7 +4,12 @@ const assert = require('node:assert/strict');
 const {appendFileSync} = require('node:fs');
 const {OWNER, SHA, github, pages, fileAt} = require('./common');
 const {reviewRows, updateStatus} = require('./source-status');
-const {BOT, isPreparedSource, assertTransitiveSource} = require('./prepare-policy');
+const {
+    BOT,
+    isPreparedSource,
+    assertTransitiveSource,
+    alignmentBranch,
+} = require('./prepare-policy');
 const {
     automaticMergeAllowed,
     assertApprovalScope,
@@ -81,8 +86,17 @@ async function reviewTarget(item, plan, request, token, evidence, automatic = fa
     const reconcile = pr.user?.login === APP_RECONCILE_AUTHOR && reconciliationSeed(pr);
     const alignment = plan.cohort?.companions?.includes(item.repo);
     const prepared = isPreparedSource(pr);
-    if (transitiveGroup(plan)) await assertTransitiveSource(pr, plan.cohort.dependency, request);
-    else if (alignment) assert.ok(prepared, 'Unexpected alignment PR author');
+    if (transitiveGroup(plan) && !item.alignmentInputs) {
+        await assertTransitiveSource(pr, plan.cohort.dependency, request);
+    } else if (alignment) {
+        assert.ok(prepared, 'Unexpected alignment PR author');
+        if (item.alignmentInputs) {
+            const lock = JSON.parse(
+                await fileAt(item.repo, item.sha, 'package-lock.json', request),
+            );
+            assert.equal(pr.head.ref, alignmentBranch({...item, lock}), 'Alignment branch changed');
+        }
+    }
     const reviewer = reviewerFor(pr);
     assert.equal(pr.head.repo?.full_name, `${OWNER}/${item.repo}`);
     assert.equal(pr.base.repo?.full_name, `${OWNER}/${item.repo}`);

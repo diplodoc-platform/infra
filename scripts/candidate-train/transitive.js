@@ -76,7 +76,7 @@ function transitiveInput(before, after, oldLock, newLock) {
 }
 
 // Schema 2 already encodes selected packages without a direct declaration as
-// companions. A lock-only group has no direct source or alignment PR.
+// companions. A lock-only group has no direct source, but may need baseline alignment.
 function transitiveGroup(plan) {
     return Boolean(
         plan.cohort?.companions?.length && plan.cohort.companions.length === plan.selected.length,

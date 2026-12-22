@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const {assertRiskProfile} = require('./risk');
 
+const MAX_COMPANIONS = 5;
 const MAX_COHORT_SIZE = 40;
 const DEPENDENCY_SECTIONS = [
     'dependencies',
@@ -145,6 +146,23 @@ function validateCohort(plan) {
     );
     for (const node of selected) {
         assertRiskProfile(node.risk, node.profile);
+        if (node.alignmentInputs !== undefined) {
+            const inputs = node.alignmentInputs;
+            assert.ok(
+                cohort.companions?.length === selected.length &&
+                    selected.some((item) => !item.alignmentInputs) &&
+                    Array.isArray(inputs) &&
+                    inputs.length > 0 &&
+                    new Set(inputs.map(({name}) => name)).size === inputs.length,
+                'Invalid baseline alignment inputs',
+            );
+            for (const input of inputs) {
+                assert.deepEqual(Object.keys(input).sort(), ['name', 'version']);
+                assert.match(input.name, PACKAGE);
+                assert.match(input.version, VERSION);
+                assert.ok(Object.hasOwn(node.manifest.dependencies || {}, input.name));
+            }
+        }
     }
     if (cohort.batch) assert.ok(cohort.dependency, 'A batch requires exact targets');
     if (cohort.dependency) {
@@ -166,7 +184,7 @@ function validateCohort(plan) {
             assert.equal(graph.find((node) => node.repo === item.repo)?.sha, item.sha);
         }
         const companions = cohort.companions || [];
-        assert.ok(Array.isArray(companions) && companions.length <= 5);
+        assert.ok(Array.isArray(companions) && companions.length <= MAX_COMPANIONS);
         assert.deepEqual(companions, [...new Set(companions)].sort());
         for (const repo of companions) {
             assert.ok(
@@ -224,6 +242,7 @@ module.exports = {
     dependencyTargets,
     validateDependencyTargets,
     linkedFamily,
+    MAX_COMPANIONS,
     MAX_COHORT_SIZE,
     PACKAGE,
     parseCohort,

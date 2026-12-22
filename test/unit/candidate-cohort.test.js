@@ -283,6 +283,45 @@ test('the common dev build input and its transitive tree retain exact canonical 
     fs.rmSync(directory, {recursive: true, force: true});
 });
 
+test('a transitive group checks both the original nested target and the aligned direct tree', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aligned-input-'));
+    const name = '@diplodoc/cut-extension';
+    const version = '2.0.1';
+    const plan = {
+        cohort: {
+            dependency: {name: 'brace-expansion', version: '5.1.0'},
+            companions: ['alpha', 'beta'],
+        },
+        selected: [{repo: 'alpha'}, {repo: 'beta', alignmentInputs: [{name, version}]}],
+    };
+    const lock = {
+        lockfileVersion: 3,
+        packages: {
+            '': {dependencies: {[name]: '^2.0.0'}},
+            ['node_modules/' + name]: {version, dependencies: {nested: '^2.0.0'}},
+            'node_modules/nested': {version: '2.0.0'},
+        },
+    };
+    const put = (name, version) => {
+        const target = path.join(directory, 'node_modules', name);
+        fs.mkdirSync(target, {recursive: true});
+        write(path.join(target, 'package.json'), {name, version});
+    };
+    const verify = (repo) => verifyCohortInput(plan, {repo}, lock, directory);
+    try {
+        put(name, version);
+        put('nested', '2.0.0');
+        verify('beta');
+        assert.throws(() => verify('alpha'), /Missing locked transitive input/);
+        put('nested', '2.0.1');
+        assert.throws(() => verify('beta'), /mismatch/);
+        lock.packages['node_modules/' + name].version = '2.0.0';
+        assert.throws(() => verify('beta'), /Canonical cohort input changed/);
+    } finally {
+        fs.rmSync(directory, {recursive: true, force: true});
+    }
+});
+
 test('a hoisted version cannot mask a missing or incorrect nested installation or child', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'nested-input-'));
     const node = {repo: 'alpha'};

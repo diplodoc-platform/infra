@@ -2,7 +2,6 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const {createHash} = require('node:crypto');
 const {OWNER, SHA, github, fileAt, pages, read, write, planId, validatePlan} = require('./common');
 const {metapackageBaseline} = require('./metapackage');
 const {assertSourceBaselines} = require('./dependency-delta');
@@ -17,8 +16,8 @@ const {
 } = require('./reconcile-lock');
 const {assess} = require('./plan');
 const {readPolicy} = require('./prepare-lock');
-const {isPreparedSource} = require('./prepare-policy');
-const {declares, dependencyTargets} = require('./cohort');
+const {isPreparedSource, alignmentBranch} = require('./prepare-policy');
+const {declares, dependencyTargets, MAX_COMPANIONS} = require('./cohort');
 const {transitiveGroup} = require('./transitive');
 const {waitForRefreshedGroup} = require('./refresh-receipt');
 const {assertPreparedCI, assertAppPreparationCI} = require('./prepare-ci');
@@ -38,7 +37,7 @@ function minimumVersion(range) {
     );
 }
 
-function providerChange(node, source, cli, mismatch) {
+function providerChange(node, source, cli, mismatch, archives) {
     const name = mismatch.trail;
     const key = `node_modules/${name}`;
     const root = source.packages[''];
@@ -49,7 +48,9 @@ function providerChange(node, source, cli, mismatch) {
 
     assert.ok(
         range &&
-            !name.startsWith('@diplodoc/') &&
+            node.manifest.dependencies?.[name] === range &&
+            !archives.has(name) &&
+            name !== '@diplodoc/cli' &&
             registryIdentity(name, old) &&
             registryIdentity(name, provider) &&
             sourceOwnedContexts(source).has(key),
@@ -134,6 +135,8 @@ function alignConsumerLocks(plan, cli, locks, {registry, maxRisk}) {
     const next = new Map(locks);
     const proposals = new Map();
     const nodes = runtimeArtifacts(plan);
+    // Published internal packages may follow the CLI lock, never candidate archives.
+    const archives = new Set(nodes.map(({manifest}) => manifest.name));
     let changes = 0;
 
     for (;;) {
@@ -156,7 +159,7 @@ function alignConsumerLocks(plan, cli, locks, {registry, maxRisk}) {
                 `${mismatch.repo}: use the reconciled source PR for shared dependency consumers`,
             );
             const current = next.get(node.repo);
-            const {change, entry} = providerChange(node, current, cli, mismatch);
+            const {change, entry} = providerChange(node, current, cli, mismatch, archives);
             if (!proposals.has(node.repo))
                 proposals.set(node.repo, {
                     repo: node.repo,
@@ -214,8 +217,8 @@ async function inspectBaselines(plan, request, maxRisk) {
         'Manual selection requires prior baseline alignment',
     );
     assert.ok(
-        !transitiveGroup(plan) || !proposals.length,
-        'Transitive groups require a separately aligned CLI baseline',
+        (plan.cohort?.companions?.length || 0) + proposals.length <= MAX_COMPANIONS,
+        'Too many companion PRs for a single cohort',
     );
     return proposals;
 }
@@ -233,14 +236,6 @@ function render(proposals) {
             ? ['Morning will verify these lockfile PRs together with the selected group.', '']
             : ['No alignment needed.', '']),
     ].join('\n');
-}
-
-function alignmentBranch({repo, baseSha, lock}) {
-    const id = createHash('sha256')
-        .update(JSON.stringify(['cohort-baseline', repo, baseSha, lock]))
-        .digest('hex')
-        .slice(0, 24);
-    return `codex/dependency-group-${id}`;
 }
 
 async function publish(plan, report, env, request = github) {
@@ -381,7 +376,22 @@ async function completePlan(plan, sources, request, maxRisk) {
         );
         assert.deepEqual(manifest, node.manifest);
         assert.deepEqual(lock, item.lock, `${repo}#${number}: alignment lock changed`);
-        companions.push({repo, number, sha, baseSha, manifest, risk, profile});
+        companions.push({
+            repo,
+            number,
+            sha,
+            baseSha,
+            manifest,
+            risk,
+            profile,
+            // A transitive source and a baseline PR are both non-consumers under schema 2.
+            // Only the latter builds with these independently recomputed direct inputs.
+            ...(transitiveGroup(plan)
+                ? {
+                      alignmentInputs: item.changes.map(({name, to}) => ({name, version: to})),
+                  }
+                : {}),
+        });
     }
 
     const selected = [...plan.selected, ...companions].sort((a, b) => a.repo.localeCompare(b.repo));
@@ -392,7 +402,7 @@ async function completePlan(plan, sources, request, maxRisk) {
     const cohort = {
         ...plan.cohort,
         requests: selected.map(({repo, number}) => ({repo, number})),
-        companions: companions.map(({repo}) => repo),
+        companions: [...(plan.cohort.companions || []), ...companions.map(({repo}) => repo)].sort(),
     };
     const result = {...plan, graph, selected, cohort};
     result.id = planId(result);

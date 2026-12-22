@@ -161,7 +161,9 @@ async function proposalFor(plan, dependency, env, request = github) {
             requested: dependency,
             metapackageSha: plan.metapackageSha,
             risk: riskSelection(env, 'cohort'),
-            transitiveSources: plan.selected.map(({repo, number, sha}) => ({repo, number, sha})),
+            transitiveSources: plan.selected
+                .filter((item) => !item.alignmentInputs)
+                .map(({repo, number, sha}) => ({repo, number, sha})),
         };
     }
     const graph = await graphAt(plan.metapackageSha, request);

@@ -130,8 +130,11 @@ versions and dependency trees before and after the package build.
 These groups use schema 2 with all sources in `companions` (up to five).
 They cover matching eligible PRs, without generating updates for unrelated
 transitive copies. Any registered direct consumers must already lock the target
-on their frozen master. Multiple target versions, mixed direct and transitive PRs,
-or additional CLI alignment require a separate pilot.
+on their frozen master. A lockfile PR aligning a downstream consumer with the
+frozen CLI counts toward the same five-PR limit. Morning checks the transitive
+paths in the original sources and the exact aligned dependency trees in that
+consumer. Mixed direct and transitive updates of the same target still require
+a separate pilot.
 
 After deploying the compatible internal verifier, set
 `DEPENDENCY_TRAIN_LINKED_UPDATES_ENABLED=true` to admit linked direct changes in
@@ -872,7 +875,9 @@ Before building, Morning compares unchanged consumer runtime locks with the froz
 CLI. It proposes only non-major upgrades of direct registry dependencies when
 every incoming range permits the exact CLI provider, every CLI context agrees,
 and the rest of the runtime tree still passes the strict comparison. An engine
-change must preserve the consumer's declared Node range.
+change must preserve the consumer's declared Node range. This also covers
+published `@diplodoc/*` packages. CLI itself and packages built as candidate
+archives cannot be substituted with registry versions.
 
 The `dependency-baseline-alignment` artifact contains the exact lockfile proposals.
 From trusted infra master with preparation enabled, Morning can open one lock-only

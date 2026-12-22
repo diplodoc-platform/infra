@@ -29,6 +29,14 @@ function preparedBranch({name, version}) {
     return BRANCH_PREFIX + id;
 }
 
+function alignmentBranch({repo, baseSha, lock}) {
+    const id = createHash('sha256')
+        .update(JSON.stringify(['cohort-baseline', repo, baseSha, lock]))
+        .digest('hex')
+        .slice(0, 24);
+    return `codex/dependency-group-${id}`;
+}
+
 function isPreparedSource(pr) {
     return (
         (pr.user?.login === BOT || isAppPull(pr)) &&
@@ -339,6 +347,7 @@ module.exports = {
     BOT,
     assertTransitiveSource,
     preparedBranch,
+    alignmentBranch,
     isPreparedSource,
     assertPreparedCommit,
     lockedVersion,

@@ -5,7 +5,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
 const {reviewRows, statusBlock} = require('./source-status');
-const {transitiveGroup} = require('./transitive');
 const {
     OWNER,
     MAX_GROUP_ATTEMPTS,
@@ -257,11 +256,13 @@ async function revalidateSources(plan, env, request = github, evidence) {
         evidence,
         automatic ? {frozenMetapackageSha: plan.metapackageSha} : {},
     );
-    if (plan.cohort.companions?.length && !transitiveGroup(canonical)) {
+    // Determine roles from fresh selection, never from a submitted alignment marker.
+    const extra = (plan.cohort.companions || []).filter(
+        (repo) => !canonical.cohort?.companions?.includes(repo),
+    );
+    if (extra.length) {
         assert.ok(automatic, 'Only automatic plans can add alignment PRs');
-        const sources = plan.cohort.companions.map((repo) =>
-            plan.selected.find((source) => source.repo === repo),
-        );
+        const sources = extra.map((repo) => plan.selected.find((source) => source.repo === repo));
         const level = env.DEPENDENCY_TRAIN_RISK_LEVEL;
         const maxRisk = level && level !== 'auto' ? level : env.DEPENDENCY_TRAIN_MAX_RISK || 'low';
         canonical = await completePlan(canonical, sources, request, maxRisk);
