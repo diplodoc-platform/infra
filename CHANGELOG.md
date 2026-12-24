@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.7.0](https://github.com/diplodoc-platform/infra/compare/v2.6.0...v2.7.0) (2026-12-24)
+
+
+### Features
+
+* retry macOS jobs cancelled before runner allocation ([1187692](https://github.com/diplodoc-platform/infra/commit/11876927b42dcc99c16c53d24b8089907d36ff5f))
+* track distribution PRs in a live infra issue ([d34bd98](https://github.com/diplodoc-platform/infra/commit/d34bd980127925561db5ba41f2a97de2e0e03e38))
+
+
+### Bug Fixes
+
+* align published internal dependencies in transitive Morning groups ([b12fa9a](https://github.com/diplodoc-platform/infra/commit/b12fa9a66dc68d5d6187a9a3ea188e146c8232be))
+* retry unassigned macOS jobs while Morning waits for source CI ([5f9b556](https://github.com/diplodoc-platform/infra/commit/5f9b556692b71a376e21da4b3005d5f427f61fbb))
+* stream macOS retry requests and link new attempts in the summary ([ac676c4](https://github.com/diplodoc-platform/infra/commit/ac676c49924fc09393afef19980e79266295a380))
+
 ## [2.6.0](https://github.com/diplodoc-platform/infra/compare/v2.5.0...v2.6.0) (2026-12-21)
 
 
