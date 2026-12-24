@@ -49,7 +49,7 @@ function unassigned(job, run) {
     );
 }
 
-async function currentSource(get, path, run) {
+async function currentSource(get, path, run, item) {
     if (!run.head_branch) return false;
     if (run.event.startsWith('pull_request')) {
         const number = run.pull_requests?.[0]?.number;
@@ -57,10 +57,80 @@ async function currentSource(get, path, run) {
         const pr = await get(path + '/pulls/' + number);
         if (pr.state !== 'open' || pr.head.sha !== run.head_sha || pr.head.ref !== run.head_branch)
             return;
+        if (item) {
+            const master = await get(path + '/branches/master');
+            if (
+                pr.draft !== false ||
+                pr.base?.ref !== 'master' ||
+                pr.base.sha !== item.baseSha ||
+                master.commit.sha !== item.baseSha ||
+                pr.head.repo?.full_name !== owner + '/' + item.repo ||
+                pr.base.repo?.full_name !== owner + '/' + item.repo
+            )
+                return;
+        }
         return {number, title: pr.title};
     }
     const commit = await get(path + '/commits/' + encodeURIComponent(run.head_branch));
     if (commit.sha === run.head_sha) return {title: run.display_title || run.head_branch};
+}
+
+async function capacityFailure(get, path, job) {
+    const notes = await get(`${path}/check-runs/${job.id}/annotations`);
+    return notes.some(
+        (note) => note.annotation_level === 'failure' && note.message.startsWith(allocationFailure),
+    );
+}
+
+// Morning already knows the exact required check. Never scan or retry sibling jobs here.
+async function retrySourceJob(item, check, get, retry) {
+    if (
+        check.app?.id !== 15368 ||
+        !validId(check.id) ||
+        check.head_sha !== item.sha ||
+        check.status !== 'completed' ||
+        check.conclusion !== 'cancelled'
+    )
+        return;
+    const path = `/repos/${owner}/${item.repo}`;
+    const job = await get(`${path}/actions/jobs/${check.id}`);
+    if (
+        job.id !== check.id ||
+        job.name !== check.name ||
+        !validId(job.run_id) ||
+        !validId(job.run_attempt) ||
+        job.run_attempt >= maxAttempts ||
+        !unassigned(job, {id: job.run_id, run_attempt: job.run_attempt, head_sha: item.sha}) ||
+        !(await capacityFailure(get, path, job))
+    )
+        return;
+
+    const url = `${path}/actions/runs/${job.run_id}`;
+    const run = await get(url);
+    if (
+        run.id !== job.run_id ||
+        run.head_sha !== item.sha ||
+        run.event !== 'pull_request' ||
+        run.pull_requests?.length !== 1 ||
+        run.pull_requests[0].number !== item.number ||
+        !validId(run.run_attempt) ||
+        run.run_attempt < job.run_attempt
+    )
+        return;
+    // A concurrent retry can become visible on the workflow before the new check exists.
+    if (run.run_attempt > job.run_attempt) return {attempt: run.run_attempt, requested: false};
+    if (run.status !== 'completed') return {waiting: true};
+    if (!eligibleRun(run)) return;
+
+    const source = await currentSource(get, path, run, item);
+    if (!source) return;
+    const latest = await get(url);
+    if (latest.id !== run.id || latest.head_sha !== item.sha) return;
+    if (latest.run_attempt > run.run_attempt)
+        return {attempt: latest.run_attempt, requested: false};
+    if (!eligibleRun(latest) || latest.run_attempt !== run.run_attempt) return;
+    await retry(`${path}/actions/jobs/${job.id}/rerun`);
+    return {attempt: run.run_attempt + 1, requested: true};
 }
 
 async function inspect(repo, run, get, retry) {
@@ -68,15 +138,7 @@ async function inspect(repo, run, get, retry) {
     const url = path + '/actions/runs/' + run.id;
     for await (const job of pages(get, url + '/jobs?filter=latest', 'jobs')) {
         if (!unassigned(job, run)) continue;
-        const notes = await get(`${path}/check-runs/${job.id}/annotations`);
-        if (
-            !notes.some(
-                (note) =>
-                    note.annotation_level === 'failure' &&
-                    note.message.startsWith(allocationFailure),
-            )
-        )
-            continue;
+        if (!(await capacityFailure(get, path, job))) continue;
 
         // A manual rerun or a new commit may have arrived during discovery.
         const latest = await get(url);
@@ -193,4 +255,4 @@ if (require.main === module)
         process.exitCode = 1;
     });
 
-module.exports = {scan};
+module.exports = {scan, retrySourceJob};

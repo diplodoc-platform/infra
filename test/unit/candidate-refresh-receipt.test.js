@@ -139,6 +139,160 @@ test('Morning stops on a failing check, missing CI evidence or a changed source 
     await assert.rejects(stale.wait(), /master changed/);
 });
 
+function capacityFixture() {
+    const f = fixture();
+    f.pr.head.ref = 'dependabot/test';
+    f.green.conclusion = 'cancelled';
+    const job = {
+        id: f.green.id,
+        run_id: 15,
+        run_attempt: 1,
+        head_sha: source.sha,
+        name: f.green.name,
+        status: 'completed',
+        conclusion: 'cancelled',
+        labels: ['macos-latest'],
+        runner_id: 0,
+        runner_name: '',
+        steps: [],
+    };
+    const run = {
+        id: job.run_id,
+        run_attempt: job.run_attempt,
+        status: 'completed',
+        conclusion: 'failure',
+        event: 'pull_request',
+        head_sha: source.sha,
+        head_branch: f.pr.head.ref,
+        pull_requests: [{number: source.number}],
+    };
+    const notes = [
+        {
+            annotation_level: 'failure',
+            message:
+                'The job was not acquired by Runner of type hosted even after multiple attempts',
+        },
+    ];
+    f.other.set(f.prefix + '/actions/jobs/1', job);
+    f.other.set(f.prefix + '/actions/runs/15', run);
+    f.other.set(f.prefix + '/check-runs/1/annotations', notes);
+    const writes = [];
+    const retry = async (path) => writes.push(path);
+    const options = {timeout: 300_000, now: () => 0, retry};
+    return {...f, job, run, notes, writes, options};
+}
+
+test('Morning retries only the cancelled required macOS job, then waits for newer exact CI', async () => {
+    const f = capacityFixture();
+    let polls = 0;
+    await f.wait({
+        ...f.options,
+        sleep: async () => {
+            assert.ok(++polls <= 3);
+            if (polls === 1)
+                f.runs.push({...f.green, id: 2, head_sha: sha('f'), conclusion: 'success'});
+            if (polls === 2) f.runs.push({...f.green, id: 3, status: 'queued', conclusion: null});
+            if (polls === 3) f.runs.push({...f.green, id: 4, conclusion: 'success'});
+        },
+    });
+    assert.equal(polls, 3);
+    assert.deepEqual(f.writes, [f.prefix + '/actions/jobs/1/rerun']);
+});
+
+test('Morning never retries other cancellations, wrong evidence or exhausted attempts', async () => {
+    for (const change of [
+        (f) => {
+            f.options.retry = undefined;
+        },
+        (f) => {
+            f.job.labels = ['ubuntu-latest'];
+        },
+        (f) => {
+            f.job.runner_id = 23;
+        },
+        (f) => {
+            f.job.steps.push({name: 'test'});
+        },
+        (f) => {
+            f.notes[0].message = 'Manually cancelled';
+        },
+        (f) => {
+            f.job.head_sha = sha('e');
+        },
+        (f) => {
+            f.job.id++;
+        },
+        (f) => {
+            f.run.pull_requests[0].number++;
+        },
+        (f) => {
+            f.run.event = 'push';
+        },
+        (f) => {
+            f.run.head_branch = 'other';
+        },
+        (f) => {
+            f.run.head_sha = sha('e');
+        },
+        (f) => {
+            f.job.run_attempt = f.run.run_attempt = 4;
+        },
+        (f) => {
+            f.run.conclusion = 'cancelled';
+        },
+        (f) => {
+            f.green.conclusion = 'failure';
+        },
+    ]) {
+        const f = capacityFixture();
+        change(f);
+        await assert.rejects(
+            f.wait({
+                ...f.options,
+                sleep: async () => {
+                    throw new Error('unexpected wait');
+                },
+            }),
+            /ended with (cancelled|failure)|Timed out/,
+        );
+        assert.deepEqual(f.writes, []);
+    }
+});
+
+test('Morning respects a concurrent retry and still rejects a changed master or failed replacement', async () => {
+    for (const advance of [true, false]) {
+        const f = capacityFixture();
+        f.run.run_attempt++;
+        await assert.rejects(
+            f.wait({
+                ...f.options,
+                sleep: async () => {
+                    if (advance) f.master.commit.sha = sha('f');
+                    f.runs.push({...f.green, id: 2, conclusion: advance ? 'success' : 'failure'});
+                },
+            }),
+            advance ? /master changed/ : /ended with failure/,
+        );
+        assert.deepEqual(f.writes, []);
+    }
+});
+
+test('Morning bounds waiting for capacity and never assumes a retry passed', async () => {
+    const f = capacityFixture();
+    let time = 0;
+    await assert.rejects(
+        f.wait({
+            ...f.options,
+            now: () => time,
+            sleep: async (ms) => {
+                time += ms;
+            },
+        }),
+        /Timed out/,
+    );
+    assert.equal(f.writes.length, 1);
+});
+
 test('Morning waits for the comparison and still requires proof of the exact deep profile', async () => {
     const item = {...source, risk: 'critical', profile: 'ecosystem'};
     const f = fixture(item);

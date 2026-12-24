@@ -109,8 +109,22 @@ jobs:
           cache: ''
           run-install: 'false'
       - run: npm ci --ignore-scripts
+      - name: Authorize macOS capacity retries for source CI
+        if: >-
+          github.repository == 'diplodoc-platform/infra' && github.ref == 'refs/heads/master' &&
+          vars.MACOS_RUNNER_RETRY_ENABLED == 'true' &&
+          env.DEPENDENCY_TRAIN_DIRECT_CLI_REFRESH == 'true'
+        id: capacity
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.INFRA_APP_ID }}
+          private-key: ${{ secrets.INFRA_APP_PRIVATE_KEY }}
+          owner: diplodoc-platform
+          repositories: cli
+          permission-actions: write
       - name: Review the original CLI PRs
         env:
+          TRAIN_MACOS_RETRY_TOKEN: ${{ steps.capacity.outputs.token }}
           GH_TOKEN: ${{ github.token }}
           TRAIN_REFRESH_TOKEN: ${{ env.DEPENDENCY_TRAIN_DIRECT_CLI_REFRESH == 'true' && secrets.INFRA_APPROVER_PAT || '' }}
           DEPENDENCY_TRAIN_PROPOSAL_TARGET: ${{ inputs.proposal_target }}
@@ -399,8 +413,24 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           artifact-ids: ${{ needs.select.outputs['baseline-artifact'] }}
+      - name: Authorize macOS capacity retries for source CI
+        if: >-
+          github.repository == 'diplodoc-platform/infra' && github.ref == 'refs/heads/master' &&
+          vars.MACOS_RUNNER_RETRY_ENABLED == 'true' &&
+          (github.event_name == 'schedule' || inputs.dry_run == false) &&
+          needs.publish-baseline-alignment.outputs.sources != '' &&
+          join(fromJSON(needs.publish-baseline-alignment.outputs.sources).*.repo, ',') != ''
+        id: capacity
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.INFRA_APP_ID }}
+          private-key: ${{ secrets.INFRA_APP_PRIVATE_KEY }}
+          owner: diplodoc-platform
+          repositories: ${{ join(fromJSON(needs.publish-baseline-alignment.outputs.sources).*.repo, ',') }}
+          permission-actions: write
       - name: Verify the exact alignment PRs and include them in the candidate
         env:
+          TRAIN_MACOS_RETRY_TOKEN: ${{ steps.capacity.outputs.token }}
           GH_TOKEN: ${{ github.token }}
           DEPENDENCY_TRAIN_ALIGNMENT_SOURCES: ${{ needs.publish-baseline-alignment.outputs.sources }}
           DEPENDENCY_TRAIN_MAX_RISK: ${{ inputs.risk_level && inputs.risk_level != 'auto' && inputs.risk_level || vars.DEPENDENCY_TRAIN_MAX_RISK || 'low' }}

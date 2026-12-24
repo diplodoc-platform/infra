@@ -3,11 +3,29 @@
 const assert = require('node:assert/strict');
 const {appendFileSync} = require('node:fs');
 const {setTimeout: delay} = require('node:timers/promises');
-const {OWNER, SHA} = require('./common');
+const {OWNER, SHA, github} = require('./common');
 const {validateDependencyTargets, parseCohort} = require('./cohort');
 const {assertRiskProfile} = require('./risk');
 const {needsDeepProfile, deepProfileRun, requireDeepProfile} = require('./deep-profile');
 const {fetchCheckRuns, fetchRequiredChecks, latestRequiredRun} = require('../auto-merge');
+
+const {retrySourceJob} = require('../workflows/retry-macos-jobs');
+const {githubRequest} = require('../github-request');
+
+// Only the trusted Morning wait steps receive this repository-scoped Actions token.
+// Keep it out of child processes (including npm invoked by reconciliation).
+const retryToken =
+    process.env.GITHUB_WORKFLOW_REF ===
+        'diplodoc-platform/infra/.github/workflows/dependency-candidate-train.yml@refs/heads/master' &&
+    process.env.GITHUB_REPOSITORY === OWNER + '/infra' &&
+    process.env.GITHUB_REF === 'refs/heads/master' &&
+    process.env.TRAIN_MACOS_RETRY_TOKEN;
+delete process.env.TRAIN_MACOS_RETRY_TOKEN;
+
+async function requestRetry(path) {
+    const response = await githubRequest(retryToken, 'POST', path);
+    if (!response.ok) throw new Error('macOS retry rejected: HTTP ' + response.status);
+}
 
 const WAIT_MS = 40 * 60_000;
 const POLL_MS = 60_000;
@@ -119,18 +137,19 @@ async function sourceChecks(item, request, token, evidence) {
     return {item, source, required};
 }
 
-async function pendingSourceChecks({item, source, required}, request, token, evidence) {
+async function pendingSourceChecks({item, source, required}, request, token, evidence, recover) {
     const {repo, sha} = item;
     const checks = await evidence.fetchCheckRuns(token, OWNER, repo, sha);
-    const pending = required
-        .map((check) =>
-            pendingCheck(
-                latestRequiredRun(checks.check_runs, check, sha, {allowUnboundPublisher: true}),
-                check.context,
-                source,
-            ),
-        )
-        .filter(Boolean);
+    const pending = [];
+    for (const check of required) {
+        const run = latestRequiredRun(checks.check_runs, check, sha, {allowUnboundPublisher: true});
+        if (run?.conclusion === 'cancelled' && (await recover(item, run))) {
+            pending.push(`${source}: ${check.context} (waiting for macOS retry)`);
+            continue;
+        }
+        const status = pendingCheck(run, check.context, source);
+        if (status) pending.push(status);
+    }
     if (needsDeepProfile(item)) {
         const deep = pendingCheck(deepProfileRun(item, checks), item.profile, source);
         if (deep) pending.push(deep);
@@ -149,19 +168,40 @@ async function waitForRefreshedGroup(
         now = Date.now,
         report = console.log,
         timeout = WAIT_MS,
+        retry = retryToken ? requestRetry : undefined,
     } = {},
 ) {
     const deadline = now() + timeout;
     let sources = await Promise.all(
         receipt.sources.map((item) => sourceChecks(item, request, token, evidence)),
     );
+    const retried = new Set();
+    async function recover(item, run) {
+        if (retried.has(run.id)) return true;
+        if (!retry || now() >= deadline) return false;
+        const result = await retrySourceJob(item, run, request, retry);
+        if (!result) return false;
+        if (!result.waiting) {
+            retried.add(run.id);
+            report(
+                `${item.repo}#${item.number}: ${result.requested ? 'requested' : 'observed'} macOS retry for job ${run.id}, attempt ${result.attempt}`,
+            );
+        }
+        return true;
+    }
     let previous = '';
     while (sources.length) {
         const statuses = await Promise.all(
-            sources.map((source) => pendingSourceChecks(source, request, token, evidence)),
+            sources.map((source) => pendingSourceChecks(source, request, token, evidence, recover)),
         );
         sources = sources.filter((_, index) => statuses[index].length);
-        if (!sources.length) return;
+        if (!sources.length) {
+            if (retried.size)
+                await Promise.all(
+                    receipt.sources.map((item) => sourceChecks(item, request, token, evidence)),
+                );
+            return;
+        }
 
         const message = statuses.flat().join('\n');
         const remaining = deadline - now();
@@ -170,6 +210,15 @@ async function waitForRefreshedGroup(
         previous = message;
         await sleep(Math.min(POLL_MS, remaining));
     }
+}
+
+if (require.main === module) {
+    const receipt = readRefreshReceipt(process.env);
+    assert.ok(receipt?.sources.length, 'Missing Morning source receipt');
+    waitForRefreshedGroup(receipt, github, process.env.GH_TOKEN).catch((error) => {
+        console.error(error.message);
+        process.exitCode = 1;
+    });
 }
 
 module.exports = {sourceReferences, writeRefreshReceipt, readRefreshReceipt, waitForRefreshedGroup};

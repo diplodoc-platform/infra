@@ -1,0 +1,31 @@
+name: Wait for Morning source CI
+description: Retry verified macOS capacity cancellations only on the refreshed source PRs
+inputs:
+  receipt:
+    description: Exact Refresh receipt
+    required: true
+  app-id:
+    description: Infra App ID
+    required: true
+  private-key:
+    description: Infra App private key
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/create-github-app-token@v3
+      id: capacity
+      if: join(fromJSON(inputs.receipt).sources.*.repo, ',') != ''
+      with:
+        app-id: ${{ inputs.app-id }}
+        private-key: ${{ inputs.private-key }}
+        owner: diplodoc-platform
+        repositories: ${{ join(fromJSON(inputs.receipt).sources.*.repo, ',') }}
+        permission-actions: write
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TRAIN_MACOS_RETRY_TOKEN: ${{ steps.capacity.outputs.token }}
+        DEPENDENCY_TRAIN_REFRESH_RECEIPT: ${{ inputs.receipt }}
+        DEPENDENCY_TRAIN_SELECTION_MODE: cohort
+      run: node scripts/candidate-train/refresh-receipt.js

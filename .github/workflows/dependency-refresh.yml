@@ -78,7 +78,7 @@ jobs:
        vars.DEPENDENCY_CANDIDATE_TRAIN_ENABLED == 'true' &&
        vars.DEPENDENCY_TRAIN_AUTOMATIC_GROUPS_ENABLED == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 65
     outputs:
       blocked: ${{ steps.plan.outputs.blocked }}
       missing: ${{ steps.plan.outputs.missing }}
@@ -179,6 +179,16 @@ jobs:
           TRAIN_REFRESH_TOKEN: ${{ secrets.INFRA_APPROVER_PAT }}
           DEPENDENCY_TRAIN_INLINE_REFRESH: ${{ inputs.from_morning == true }}
         run: node scripts/candidate-train/refresh.js apply
+      - name: Wait for refreshed CI with scoped macOS retries
+        if: >-
+          inputs.from_morning == true && steps.apply.outputs.receipt != '' &&
+          github.workflow_ref == 'diplodoc-platform/infra/.github/workflows/dependency-candidate-train.yml@refs/heads/master' &&
+          vars.MACOS_RUNNER_RETRY_ENABLED == 'true'
+        uses: ./.github/actions/wait-source-ci
+        with:
+          receipt: ${{ steps.apply.outputs.receipt }}
+          app-id: ${{ secrets.INFRA_APP_ID }}
+          private-key: ${{ secrets.INFRA_APP_PRIVATE_KEY }}
 
   publish-group:
     name: Publish missing dependency PRs
@@ -189,7 +199,7 @@ jobs:
       github.ref == 'refs/heads/master' &&
       (inputs.from_morning == true || github.event_name == 'schedule' || inputs.dry_run == false)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 65
     outputs:
       receipt: ${{ steps.apply.outputs.receipt }}
     steps:
@@ -247,6 +257,16 @@ jobs:
           DEPENDENCY_TRAIN_REFRESH_TARGET: ${{ inputs.from_morning && inputs.morning_target || inputs.target }}
           DEPENDENCY_TRAIN_INLINE_REFRESH: ${{ inputs.from_morning == true }}
         run: node scripts/candidate-train/prepare-publish.js
+      - name: Wait for refreshed CI with scoped macOS retries
+        if: >-
+          inputs.from_morning == true && steps.apply.outputs.receipt != '' &&
+          github.workflow_ref == 'diplodoc-platform/infra/.github/workflows/dependency-candidate-train.yml@refs/heads/master' &&
+          vars.MACOS_RUNNER_RETRY_ENABLED == 'true'
+        uses: ./.github/actions/wait-source-ci
+        with:
+          receipt: ${{ steps.apply.outputs.receipt }}
+          app-id: ${{ secrets.INFRA_APP_ID }}
+          private-key: ${{ secrets.INFRA_APP_PRIVATE_KEY }}
 
   reconcile:
     name: Plan additional dependency alignment
@@ -306,7 +326,7 @@ jobs:
       github.ref == 'refs/heads/master' &&
       (inputs.from_morning == true || github.event_name == 'schedule' || inputs.dry_run == false)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     outputs:
       receipt: ${{ steps.apply.outputs.receipt }}
     steps:
@@ -352,3 +372,13 @@ jobs:
           DEPENDENCY_TRAIN_BOT_APPROVAL_REPOSITORIES: ${{ vars.DEPENDENCY_TRAIN_BOT_APPROVAL_REPOSITORIES }}
           DEPENDENCY_TRAIN_RECONCILE_APPROVED: 'true'
         run: node scripts/candidate-train/reconcile.js apply
+      - name: Wait for refreshed CI with scoped macOS retries
+        if: >-
+          inputs.from_morning == true && steps.apply.outputs.receipt != '' &&
+          github.workflow_ref == 'diplodoc-platform/infra/.github/workflows/dependency-candidate-train.yml@refs/heads/master' &&
+          vars.MACOS_RUNNER_RETRY_ENABLED == 'true'
+        uses: ./.github/actions/wait-source-ci
+        with:
+          receipt: ${{ steps.apply.outputs.receipt }}
+          app-id: ${{ secrets.INFRA_APP_ID }}
+          private-key: ${{ secrets.INFRA_APP_PRIVATE_KEY }}
