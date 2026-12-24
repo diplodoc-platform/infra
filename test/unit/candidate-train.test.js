@@ -1114,6 +1114,53 @@ test('publisher installs locked tooling without lifecycle scripts before credent
     assert.ok(!JSON.stringify(steps.slice(0, install + 1)).includes('secrets.'));
 });
 
+test('Morning grants scoped Actions retry only to the live wait steps', () => {
+    const load = (file) => yaml.load(fs.readFileSync(path.join(root, '.github', file), 'utf8'));
+    const refresh = load('workflows/dependency-refresh.yml').jobs;
+    const morning = load('workflows/dependency-candidate-train.yml').jobs;
+    for (const name of ['refresh', 'publish-group', 'publish-reconciliation']) {
+        const steps = refresh[name].steps;
+        const wait = steps.find((s) => s.uses === './.github/actions/wait-source-ci');
+        assert.ok(steps.findIndex((s) => s.id === 'apply') < steps.indexOf(wait));
+        assert.equal(wait.with.receipt, '${{ steps.apply.outputs.receipt }}');
+        const env = {
+            inputs: {from_morning: true},
+            steps: {apply: {outputs: {receipt: 'ready'}}},
+            github: {
+                workflow_ref:
+                    'diplodoc-platform/infra/.github/workflows/dependency-candidate-train.yml@refs/heads/master',
+            },
+            vars: {MACOS_RUNNER_RETRY_ENABLED: 'true'},
+        };
+        assert.equal(runInNewContext(wait.if, env), true);
+        for (const patch of [
+            {inputs: {}},
+            {github: {}},
+            {vars: {}},
+            {steps: {apply: {outputs: {receipt: ''}}}},
+        ])
+            assert.equal(runInNewContext(wait.if, {...env, ...patch}), false);
+    }
+    const wait = load('actions/wait-source-ci/action.yml').runs.steps;
+    assert.equal(wait[1].run, 'node scripts/candidate-train/refresh-receipt.js');
+    assert.match(wait[0].with.repositories, /inputs\.receipt.*sources\.\*\.repo/);
+    for (const steps of [
+        wait,
+        morning['direct-cli'].steps,
+        morning['complete-baseline-alignment'].steps,
+    ]) {
+        const mint = steps.find((s) => s.id === 'capacity');
+        assert.equal(mint.with.owner, 'diplodoc-platform');
+        assert.deepEqual(
+            Object.keys(mint.with).filter((k) => k.startsWith('permission-')),
+            ['permission-actions'],
+        );
+        assert.equal(mint.with['permission-actions'], 'write');
+        assert.ok(mint.with.repositories);
+        assert.equal(steps.filter((s) => s.env?.TRAIN_MACOS_RETRY_TOKEN).length, 1);
+    }
+});
+
 test('GitHub preparation cannot access internal APIs or notification credentials', () => {
     const source = fs.readFileSync(
         path.join(root, '.github/workflows/dependency-candidate-train.yml'),

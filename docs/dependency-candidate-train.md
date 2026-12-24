@@ -428,6 +428,17 @@ repositories remains governed by the repository's existing branch rules.
 Viewer publishes the merge preflight result for each source and the first
 reason the operation stopped, keeping its link to the exact workflow run.
 
+### macOS capacity during Morning
+
+With `MACOS_RUNNER_RETRY_ENABLED=true`, live Morning waits on master can retry a
+required GitHub Actions job that never acquired a hosted macOS runner. The App
+token is scoped to the source repositories. Morning verifies the cancellation
+annotation, empty steps, unassigned runner, current PR and exact head and base.
+Only the affected job is retried. The limit of four workflow attempts includes
+manual and scheduled retries. The original 40-minute deadline still applies.
+A retry never counts as success. The new check must pass on the same SHA.
+Dry runs and standalone Refresh do not request retries.
+
 ## Source status on the temporary CLI PR
 
 The source table shows CI at selection separately from the last review or merge
