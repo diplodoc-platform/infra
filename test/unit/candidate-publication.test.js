@@ -173,6 +173,12 @@ function fixture(options = {}) {
     oldPlan.readyBy = '2026-10-22T05:00:00.000Z';
     if (!options.currentCandidate) oldPlan.cli.sha = 'e'.repeat(40);
     if (options.otherSource) oldPlan.selected[0].number = 4;
+    if (options.integration) {
+        oldPlan.schema = 2;
+        const item = oldPlan.selected[0];
+        Object.assign(item, {risk: 'low', profile: 'standard'});
+        oldPlan.cohort = {integration: true, requests: [{repo, number: item.number}]};
+    }
     oldPlan.id = planId(oldPlan);
     const oldHead = 'f'.repeat(40);
     const oldPlanBytes = Buffer.from(JSON.stringify(oldPlan));
@@ -346,6 +352,18 @@ function fixture(options = {}) {
     };
 }
 
+test('publisher leaves an independent manual integration open even on an older CLI base', async () => {
+    const context = fixture({replacement: true, integration: true, otherSource: true});
+    try {
+        const result = await context.run();
+        assert.equal(result.number, 12);
+        assert.equal(context.oldPR.state, 'open');
+        assert.ok(context.remote.writes.every(({method}) => method !== 'PATCH'));
+    } finally {
+        context.close();
+    }
+});
+
 test('publisher closes the stale candidate only after publishing its verified replacement', async () => {
     const context = fixture({replacement: true});
 
@@ -383,6 +401,7 @@ test('publisher can retry candidate cleanup without creating a duplicate', async
 });
 
 for (const [options, reason] of [
+    [{integration: true}, /earlier candidate is still open/],
     [{currentCandidate: true}, /earlier candidate is still open/],
     [{otherSource: true}, /earlier candidate is still open/],
     [{openFailed: true}, /PR creation failed/],

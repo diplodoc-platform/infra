@@ -36,8 +36,8 @@ function sourceIdentities(plan) {
         .sort((a, b) => a.repo.localeCompare(b.repo));
 }
 
-/** Only replace a bot-owned immutable candidate for the exact selected group. */
-async function staleCandidate(pr, plan, request, receipt) {
+/** Never infer the selection mode from an editable PR title, body or label. */
+async function readOpenPlan(pr, request) {
     if (
         pr.state !== 'open' ||
         pr.user?.login !== 'diplodoc-bot' ||
@@ -57,7 +57,25 @@ async function staleCandidate(pr, plan, request, receipt) {
         [old.cli.sha],
     );
 
+    return old;
+}
+
+// A rebase changes the SHA but does not make the same source PR independent.
+function independentIntegration(old, plan) {
+    if (!old || !(old.cohort?.integration || plan.cohort?.integration)) return false;
+    return (
+        old.selected.length > 0 &&
+        plan.selected.length > 0 &&
+        !old.selected.some(({repo, number}) =>
+            plan.selected.some((item) => item.repo === repo && item.number === number),
+        )
+    );
+}
+
+/** Only replace a bot-owned immutable candidate for the exact selected group. */
+function staleCandidate(pr, old, plan, receipt) {
     if (
+        !old ||
         old.cohort?.integration ||
         plan.cohort?.integration ||
         old.cli.sha === plan.cli.sha ||
@@ -98,19 +116,37 @@ async function preparationStatus(plan, request = github, currentNumber, receipt)
             (currentNumber === undefined || pr.number !== currentNumber)
         );
     });
-    const candidates = active.map(({number}) => {
+    const blockers = [];
+    const independent = [];
+    for (const pr of active) {
+        const {number} = pr;
         assert.ok(Number.isSafeInteger(number) && number > 0, 'Invalid open candidate');
+        const old = await readOpenPlan(pr, request);
+        const link = {number, url: `https://github.com/${OWNER}/cli/pull/${number}`};
+        if (independentIntegration(old, plan)) independent.push(link);
+        else blockers.push({pr, old, link});
+    }
 
-        return {number, url: `https://github.com/${OWNER}/cli/pull/${number}`};
-    });
+    const [only] = blockers;
     const replacement =
-        active.length === 1 ? await staleCandidate(active[0], plan, request, receipt) : null;
+        blockers.length === 1 ? staleCandidate(only.pr, only.old, plan, receipt) : null;
 
-    return {available: active.length === 0 || replacement !== null, candidates, replacement};
+    return {
+        available: blockers.length === 0 || replacement !== null,
+        candidates: blockers.map(({link}) => link),
+        independent,
+        replacement,
+    };
 }
 
 /** Report a blocker without treating an existing candidate as verified. */
 function renderPreparationStatus(status) {
+    const links = status.independent?.map(({number, url}) => `[CLI #${number}](${url})`);
+    const note = links?.length ? `\nIndependent candidates left open: ${links.join(', ')}.\n` : '';
+    return note + renderBlockers(status);
+}
+
+function renderBlockers(status) {
     if (status.replacement) {
         const [{number, url}] = status.candidates;
         return `\n[CLI #${number}](${url}) has a stale baseline. It will be closed only after the replacement is published.\n`;

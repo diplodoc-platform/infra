@@ -241,7 +241,8 @@ Dispatch `dependency-candidate-train.yml` with:
 After inspecting that exact selection, `dry_run: false` explicitly approves
 one preparation of the selected wave. This does not require changing an organization variable.
 With one explicitly named repository, `pr_number` can select an exact open
-Dependabot PR. An open temporary CLI candidate normally blocks another build.
+Dependabot PR. An open dependency train blocks another dependency build.
+Independent manual integration checks can remain open throughout the run.
 If its frozen CLI baseline advanced and the currently eligible plan selects
 the same source PRs at the same heads and bases, Morning rebuilds that group
 on the current CLI baseline. After publishing and checking the new PR, Morning
@@ -398,7 +399,12 @@ control this central workflow. No variable is created or changed by this feature
 The cron is 01:00 Europe/Moscow (22:00 UTC on the previous day), with an 08:00
 readiness target in the plan. GitHub scheduling and preparation duration do not
 provide an 08:00 SLA. Morning can try up to three eligible complete groups and
-publish one candidate. An open candidate normally blocks another preparation.
+publish one candidate. Only one dependency train may be open at a time.
+Manual integration candidates can coexist with Morning and with each other
+when they share no source PRs. The same repository and PR number still overlap
+after a rebase. Refresh, preflight and publication read the validated plan
+from the bot-owned CLI commit. Unknown candidates still block preparation.
+Independent candidates stay open and keep their own checks and merge gates.
 For a single bot-owned candidate whose CLI base has changed, Morning can replace
 it if the selected group and all source SHAs and bases still match. It closes
 the stale PR only after publishing its replacement. For other cases, read the
@@ -688,7 +694,7 @@ or selects one group eligible for Refresh under the same scope and risk policy.
 On a live manual Morning run, missing-lockfile preparation is included.
 Scheduled Morning additionally requires
 `DEPENDENCY_TRAIN_PREPARE_MISSING_ENABLED=true` for missing-lockfile preparation.
-An open candidate blocks writes unless it is a
+Apart from independent manual integrations, an open candidate blocks writes unless it is a
 bot-owned candidate on an older CLI baseline for the exact group. If Morning
 refreshes or replaces source PRs, its workflow receipt binds the previous
 source identities and the updated heads. The publisher rechecks the final
